@@ -1,7 +1,7 @@
 # FastCtx Classic: Windows maintenance release and updated MCP, PDF and ZIP dependencies.
 [package]
 name = "fastctx"
-version = "0.2.9"
+version = "0.2.10"
 publish = false
 edition = "2024"
 rust-version = "1.88"

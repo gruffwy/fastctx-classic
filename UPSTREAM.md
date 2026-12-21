@@ -2,6 +2,11 @@
 
 本仓库维护 Windows x64 版本。稳定分支为 `classic`，候选改动先在 `integration` 验证。保留上游的九个 MCP 工具和 `serve --enable-shell` 入口。此发行版由本仓库独立维护。
 
+## 0.2.10 的改动
+
+- 改进 `inspect_local_file` 和 `grep` 对含四字节扩展字符的 GB18030 中文文本的自动识别，保留 GBK 兼容性。遇到编码冲突或证据不足时，工具会提示用户指定编码。
+- 增加空闲连接回归测试。可通过 `scripts/smoke-windows.py` 的 `--idle-seconds` 参数验证空闲后首次调用能否成功。
+
 ## 0.2.9 的来源
 
 | 来源 | 采用的改动 |
@@ -20,12 +25,12 @@ Classic 保留上游共享控制中心的启动策略。更新器使用本仓库
 
 ## 本机验收
 
-在仓库根目录用 PowerShell 7 运行以下命令。需要 Git for Windows 和 Python 3。示例使用 0.2.9，下载目录应放在 `target/acceptance/candidate`。每次使用新的解压目录。
+在仓库根目录用 PowerShell 7 运行以下命令。需要 Git for Windows 和 Python 3。示例使用 0.2.10，下载目录应放在 `target/acceptance/candidate`。每次使用新的解压目录。
 
 ```powershell
 ./scripts/verify-release-assets.ps1 -ReleaseDirectory target/acceptance/candidate
 Expand-Archive -LiteralPath target/acceptance/candidate/fastctx-x86_64-pc-windows-msvc.zip -DestinationPath target/acceptance/unpacked
-python -X utf8 scripts/smoke-windows.py target/acceptance/unpacked/fastctx.exe 0.2.9 --seconds 60
+python -X utf8 scripts/smoke-windows.py target/acceptance/unpacked/fastctx.exe 0.2.10 --seconds 60
 ```
 
 验收程序在临时用户目录中启动两个先后连接的 MCP 客户端，检查工具清单、中文路径、GBK 读取与搜索、命令执行、退出码和日志完整性。测试结束时应返回 12 条心跳并确认后台命令退出码为 7。测试程序本身应以 0 退出。测试不会调用 `apply`，也不会启动外部 Agent。

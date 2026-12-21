@@ -1654,8 +1654,8 @@ mod tests {
     fn classic_updates_require_the_fork_and_a_stable_tag() {
         let root = "https://github.com/gruffwy/fastctx-classic/releases/tag";
         assert_eq!(
-            super::parse_latest_redirect(302, Some(&format!("{root}/v0.2.9"))).ok(),
-            Some(Version::new(0, 2, 9))
+            super::parse_latest_redirect(302, Some(&format!("{root}/v0.2.10"))).ok(),
+            Some(Version::new(0, 2, 10))
         );
         for location in [
             format!("{root}/v1.0.0-beta.1"),
