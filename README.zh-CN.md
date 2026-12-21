@@ -1,8 +1,8 @@
-# FastCtx
+# FastCtx Classic
 
 [English](./README.md) | **简体中文**
 
-### 面向 AI 智能体的快速、上下文高效的仓库工具。
+这是基于 [FastCtx v0.2.6](https://github.com/yc-duan/fastctx/releases/tag/v0.2.6) 的独立 Windows x64 维护版。保留原来的 MCP 工具名称与参数，改进批量读取、超时提示和后台任务。变更来源和发布流程见 [UPSTREAM.md](UPSTREAM.md)。
 
 FastCtx 是一个纯本地的 Rust 工具运行时，通过 MCP 提供文件读取、内容搜索、文件查找、批量替换和 Bash 命令执行能力。
 
@@ -11,15 +11,6 @@ FastCtx 是一个纯本地的 Rust 工具运行时，通过 MCP 提供文件读�
 每个 `fastctx serve` 进程都是一个轻量 stdio 代理。同一用户、同一 FastCtx 构建的代理共享一个私有本地控制中心，包括它的搜索执行器和全局准入上限；而每条 MCP 连接各自保留自己的工作目录、原生环境、取消状态和后台输出游标。
 
 MCP 会话只由宿主结束，不会因为共享运行时出问题而中断。控制中心不可达时，代理会把无法完成的调用逐条显式报错，再连上一个替代引擎（新拉起一个，或直接在代理自己进程内运行），并在同一条 stdio 通道上继续工作；有副作用的调用绝不重放。控制中心自身则在用过它的宿主进程还活着时一直驻留，等最后一个宿主退出、且没有连接、没有在执行的请求、没有运行中的后台任务之后，再过十分钟退出。
-
-```console
-npm install --global fastctx
-fastctx
-```
-
-`fastctx` 命令会打开控制终端。检查变更后选择 **接入 Codex**，再启动新的 ChatGPT / Codex 会话即可使用。
-
-当前优先支持 ChatGPT App 与 Codex CLI。任何 MCP client 也可以直接注册 `fastctx serve`。
 
 ## FastCtx 解决什么
 
@@ -41,60 +32,12 @@ FastCtx 将常见仓库操作整理成结构化输入输出。模型提供路径
 
 ## 安装
 
-### 使用 npm 安装
+1. 安装 Git for Windows。从 [Classic 发布页](https://github.com/gruffwy/fastctx-classic/releases) 下载同一版本的 `fastctx-x86_64-pc-windows-msvc.zip` 和 `SHA256SUMS`。
+2. 用 PowerShell 运行 `Get-FileHash .\fastctx-x86_64-pc-windows-msvc.zip -Algorithm SHA256`。核对校验值后解压到单独的版本目录。
+3. 在 MCP 客户端中把 `command` 指向解压后的 `fastctx.exe`。仅需文件工具时使用 `["serve"]`。需要执行命令时使用 `["serve", "--enable-shell"]`，命令将以当前用户权限运行。
+4. 升级前先确认没有需要继续追踪的任务。保留旧目录，切换路径并在新会话中验证。需要回退时重新指向旧版本。
 
-需要 Node.js 18 或更高版本：
-
-```console
-npm install --global fastctx
-fastctx
-```
-
-首次启动会进入全屏控制终端。界面支持 17 种语言，主要操作包括：
-
-1. 调整输出档位；
-2. 让 grep/glob 保持自动并行，或显式设置 CPU 核数上限；
-3. 按需启用 **Bash terminal**；
-4. 设置当前用户的后台任务存储、并发上限与 AI 列表分页条数；
-5. 在 **Jobs** 页面汇总查看所有 FastCtx 会话中正在运行的任务、跟随输出，并按需终止；
-6. 经过确认后把全部用户偏好恢复到出厂默认；
-7. 在接入页面检查宿主配置变更，确认接入并重启 ChatGPT / Codex 会话。
-
-接入会把当前二进制复制到 `~/.fastctx/bin/`，并让宿主配置指向这个稳定路径。清理或升级 npm 缓存后，已经接入的配置仍然有效。
-
-启动时，FastCtx 会先按本次启动来源检查更新，然后才进入主菜单。检查期间显示一个简短的检查画面，等待时间有严格上限：若检查无法完成——离线、超时、限流——FastCtx 会静默进入，独立的 **更新** 界面随时提供手动检查。检测到可安装的新版本时，会直接打开更新界面询问：**更新并重启**，或 **继续使用** 当前版本。成功结果会在 `~/.fastctx` 之外的机器级私有存储中缓存 24 小时，因此多数启动完全不触网。npm 启动会针对实际 launcher 包，使用全新的独立缓存和 `--prefer-online` 查询；直接下载的 GitHub Release 程序会从 GitHub 的 `releases/latest` 网页重定向读取稳定 tag。
-
-如果 GitHub 已发布新版本、但 npm 暂时还没有显示对应版本，FastCtx 会明确进入“等待 npm 同步”界面，而不是相信陈旧结果。每次 **重试** 都会再建一个独立缓存，不清理、也不修改用户原有 npm 缓存。网络、限流等瞬态失败保持安静，并记录在 **状态** 页面；发布元数据结构异常只警告一次。状态页面也提供绕过 24 小时缓存的手动检查。确认 npm 更新后只安装精确版本，并禁用生命周期脚本。GitHub Release 更新会下载本仓库对应平台的归档与汇总 `SHA256SUMS`，先校验归档，再安全解出二进制、执行版本探测并原子替换；重启健康检查失败会回滚。npm 更新失败会精确恢复先前包版本；任何更新事务失败都会重新打开旧版 TUI 并显示警告。更新成功后，由 FastCtx 拥有的 `~/.fastctx/bin/` 副本会同步更新，外部改写过的副本保持不动。
-
-`cargo install` 构建和内部 `~/.fastctx/bin/` runtime 不会自行更新。可设置 `FASTCTX_DISABLE_UPDATE_CHECK=1` 关闭 TUI 启动检查。
-
-**移除** 会终止从受管 bin 目录运行的 FastCtx 进程镜像，撤销 FastCtx 管理的配置并删除受管数据。用户在接入之后修改的共享设置会保留。
-
-### 安装遇到 404
-
-镜像源同步官方源的新版本有延迟。新版本刚发布时，走镜像安装可能返回 `404 Not Found`——最常见的是平台二进制包：npm 把它作为可选依赖安装，失败时会静默跳过，于是 `fastctx` 装上了却起不来。
-
-只让这一次安装走官方源：
-
-```console
-npm install --global fastctx --registry=https://registry.npmjs.org/
-```
-
-`--registry` 只作用于当前这条命令，不改动 npm 配置。如果希望长期使用官方源：
-
-```console
-npm config set registry https://registry.npmjs.org/ --location=user
-```
-
-装好之后，**更新** 界面会分别探测本机 npm 配置的源、官方源与 registry.npmmirror.com，并从第一个同时具备 launcher 和对应平台包的源安装。版本号始终以官方源与 GitHub 为准，镜像不会让 FastCtx 认为存在官方尚未发布的版本。
-
-### 一次性运行
-
-```console
-npx fastctx
-```
-
-`npx` 无需全局安装即可打开同一个控制终端。接入仍会把二进制复制到 `~/.fastctx/bin/`，npx 缓存被清理后已接入的配置依旧有效；只有 `fastctx` 命令本身需要全局安装。
+Classic 通过 GitHub Releases 分发。npm 和 crates.io 上的 `fastctx` 由上游发布。已手动配置 MCP 的用户可以跳过 `apply`，避免改写现有配置。
 
 ### 非交互使用
 
@@ -138,14 +81,6 @@ max_file_size_mib = 512
 ```
 
 **配置 → 重置 → 重置全部设置** 的确认页默认选中 **No**。确认后，语言、输出预算、Bash/job 限制、搜索 CPU 上限、replace 文件上限和更新设置等全部用户偏好都会恢复默认；接入回执、已安装二进制、宿主配置与运行中的 job 保留不动。恢复默认 1024 MiB 历史留存配额时，超出配额的最旧 finished 记录可能立即被正常回收。
-
-### 其他分发方式
-
-```console
-cargo install fastctx --locked
-```
-
-GitHub Releases 为 Windows x64 与 Windows arm64 提供 zip，为 Linux x64、macOS x64 和 macOS arm64 提供保留执行位的 tar.gz。每个归档都包含二进制与许可声明，并由 Release 的汇总 `SHA256SUMS` 校验。
 
 ## 工具
 
@@ -420,13 +355,18 @@ FastCtx 使用 `toml_edit` 修改已有 TOML，保留注释、格式和其他配
 
 FastCtx 采用 Apache License 2.0。
 
-再分发 FastCtx、将其内置进其他产品，或在其之上构建时，第 4(d) 条要求你在第三方声明通常出现的位置复现 [`NOTICE`](./NOTICE) 中的归属声明——对源码仓库而言，即你的 README。该声明标明来源 https://github.com/yc-duan/fastctx ，并写明你所做的改动是你自己的工作与你独自的责任，不代表本项目作者的认可，作者亦不承担由此产生的任何责任。第 4(b) 条另行要求你修改过的文件带有显著的修改声明。
+This product includes FastCtx
+(https://github.com/yc-duan/fastctx), Copyright (c) 2026 yc-duan,
+used under the Apache License 2.0.
+
+FastCtx is redistributed and/or modified here by the maintainer of
+this distribution. Any such change is that maintainer's own work
+and their sole responsibility. It is not endorsed by, not
+supported by, and not attributable to the author of FastCtx, who
+accepts no liability of any kind arising from this distribution or
+from anything built on top of it.
 
 内嵌 Pdfium 的第三方许可见 [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md)。
-
-## 联系方式
-
-FastCtx 由 [yc-duan](https://github.com/yc-duan) 创建和维护。集成、再分发、合作或任何其他事宜，欢迎联系：dy2958830371@gmail.com。
 
 ## 致谢
 

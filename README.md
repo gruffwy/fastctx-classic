@@ -1,8 +1,8 @@
-# FastCtx
+# FastCtx Classic
 
 **English** | [简体中文](./README.zh-CN.md)
 
-### Fast, context-efficient repository tools for AI agents.
+An independently maintained Windows x64 build based on [FastCtx v0.2.6](https://github.com/yc-duan/fastctx/releases/tag/v0.2.6). It retains the MCP tool names and parameters and updates batch reading, timeout reporting and background jobs. See [UPSTREAM.md](UPSTREAM.md) for provenance and release checks.
 
 FastCtx is a local Rust tool runtime. It provides file reading, content search, file discovery, batch replacement, and Bash command execution through MCP.
 
@@ -11,15 +11,6 @@ Repository operations run in a persistent process with stable input schemas and 
 Each `fastctx serve` process is a thin stdio proxy. Proxies for the same user and FastCtx build share one private local control center, including its search executor and global admission limits, while every MCP connection keeps its own working directory, native environment, cancellation state, and background-output cursor.
 
 An MCP session ends when its host ends it, never because the shared runtime had a problem. If the control center becomes unreachable, the proxy answers the calls it can no longer complete with an explicit error, reconnects to a replacement — starting one, or running the engine inside the proxy itself — and carries on over the same stdio transport. Side-effecting calls are never replayed. The control center itself stays resident while any host process that used it is still running, and exits ten minutes after the last of them is gone, with no connection, no active request, and no running background job.
-
-```console
-npm install --global fastctx
-fastctx
-```
-
-The `fastctx` command opens the control terminal. Review the proposed changes, select **Connect to Codex**, then start a new ChatGPT / Codex session.
-
-FastCtx currently provides first-class setup for ChatGPT App and Codex CLI. Any MCP client can also register `fastctx serve` directly.
 
 ## What FastCtx solves
 
@@ -41,60 +32,12 @@ This greatly reduces the attention the model spends on tool mechanics, such as c
 
 ## Installation
 
-### Install with npm
+1. Install Git for Windows. Download `fastctx-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` from the same [Classic release](https://github.com/gruffwy/fastctx-classic/releases).
+2. In PowerShell, run `Get-FileHash .\fastctx-x86_64-pc-windows-msvc.zip -Algorithm SHA256`. Compare the digest and extract into a new version directory.
+3. Set your MCP client command to the extracted `fastctx.exe`. Use `["serve"]` for file tools or `["serve", "--enable-shell"]` for command execution with your account privileges.
+4. Finish active jobs before switching versions. Keep the old directory, update the path and verify a new session. Revert the path to roll back.
 
-Requires Node.js 18 or later:
-
-```console
-npm install --global fastctx
-fastctx
-```
-
-The first launch opens the full-screen control terminal. The interface supports 17 languages and provides these main actions:
-
-1. Adjust the output tier and provider-aware output protection;
-2. Keep grep/glob on automatic CPU parallelism or set an explicit core limit;
-3. Enable **Bash terminal** when needed;
-4. Set current-user background-job storage, concurrency, and AI list page limits;
-5. Inspect every currently running job across FastCtx sessions, follow its output, and stop it on the **Jobs** screen;
-6. Reset all user preferences to factory defaults through a confirmation screen;
-7. Review every host configuration change on the Connect to Codex screen, confirm it, and restart the ChatGPT / Codex session.
-
-Connecting copies the current binary to `~/.fastctx/bin/` and points the host configuration at that stable path. The connected setup keeps working after npm cache cleanup or upgrades.
-
-On launch, FastCtx checks its launch channel for updates before the main menu opens. A brief checking screen appears and the wait is strictly bounded: if the check cannot finish — offline, timeout, rate limiting — FastCtx enters silently, and the dedicated **Update** screen still offers a manual check at any time. When a newer version is installable, the update screen opens directly and asks whether to **Update & restart** or **Continue** into the current version. Successful results are cached for 24 hours in machine-private storage outside `~/.fastctx`, so most launches skip the network entirely. npm launches query the exact launcher package through a fresh isolated cache with `--prefer-online`; direct GitHub Release executables read the stable tag from GitHub's `releases/latest` web redirect.
-
-If GitHub has published a release but npm has not exposed the matching version yet, FastCtx shows a propagation screen instead of trusting stale metadata. **Retry** always uses another isolated cache; it never clears or mutates the user's normal npm cache. Transient network or rate-limit failures stay quiet and are recorded under **Status**; malformed publication metadata produces one warning. Status also offers a manual check that bypasses the 24-hour TTL. An accepted npm update installs the exact version with lifecycle scripts disabled. A GitHub Release update downloads this repository's platform archive and aggregate `SHA256SUMS`, verifies the archive before safely extracting the binary, probes the downloaded version, replaces the executable atomically, and rolls back when restart health fails. A failed npm update restores the exact previous package version; every failed update reopens the previous TUI with a warning. After a successful restart, the owned `~/.fastctx/bin/` copy is synchronized; externally changed copies are left untouched. Restart Codex after an update so existing sessions and their build-isolated control center are replaced by the new build.
-
-`cargo install` builds and the internal `~/.fastctx/bin/` runtime are not self-updated. Set `FASTCTX_DISABLE_UPDATE_CHECK=1` to disable the TUI startup check.
-
-**Removal** stops FastCtx process images running from the managed bin directory, removes the configuration managed by FastCtx, and deletes its managed data. Shared settings changed by the user after connecting are preserved.
-
-### If the install returns 404
-
-Mirror registries copy new releases from the official registry on a delay. Right after a release, an install through a mirror can fail with `404 Not Found` — most often on the platform package, which npm installs as an optional dependency and skips silently, leaving `fastctx` installed but unable to start.
-
-Install once from the official registry:
-
-```console
-npm install --global fastctx --registry=https://registry.npmjs.org/
-```
-
-The flag applies to this command only and leaves the npm configuration unchanged. To use the official registry permanently:
-
-```console
-npm config set registry https://registry.npmjs.org/ --location=user
-```
-
-After installation, the **Update** screen probes the npm registry configured on this machine, the official registry, and registry.npmmirror.com, then installs from the first source that carries both the launcher and the matching platform package. Version numbers always come from the official registry and GitHub, so a mirror can never announce a version the official source has not published.
-
-### One-off run
-
-```console
-npx fastctx
-```
-
-`npx` opens the same control terminal without a global installation. Connecting still copies the binary to `~/.fastctx/bin/`, so the connected setup keeps working after the npx cache is cleaned; only the `fastctx` command itself requires the global installation.
+Classic ships on GitHub Releases. The npm and crates.io packages belong to upstream. Skip `apply` to preserve manually managed client settings.
 
 ### Non-interactive use
 
@@ -138,14 +81,6 @@ max_file_size_mib = 512
 ```
 
 **Config → Reset → Reset all settings** opens with **No** selected. Confirming restores every user preference, including language, output budgets, Bash/job limits, search CPU limit, replace file limit, and update settings. It preserves the connection receipt, installed binary, host configuration, and running jobs. Restoring the default 1024 MiB job-history quota may immediately evict the oldest finished records above that quota.
-
-### Other distribution channels
-
-```console
-cargo install fastctx --locked
-```
-
-GitHub Releases provides zip archives for Windows x64 and Windows arm64, and executable-preserving tar.gz archives for Linux x64, macOS x64, and macOS arm64. Every archive includes the binary and license notices; verify it with the release's aggregate `SHA256SUMS`.
 
 ## Tools
 
@@ -426,13 +361,18 @@ FastCtx edits existing TOML with `toml_edit`, preserving comments, formatting, a
 
 FastCtx is licensed under the Apache License 2.0.
 
-If you redistribute FastCtx, bundle it into another product, or build on top of it, Section 4(d) requires you to reproduce the attribution notice in [`NOTICE`](./NOTICE) wherever third-party notices normally appear — for a source repository, that means your README. That notice credits https://github.com/yc-duan/fastctx and states that your changes are your own work and your sole responsibility, carrying no endorsement or liability from this project's author. Section 4(b) separately requires files you modified to carry prominent notices that you changed them.
+This product includes FastCtx
+(https://github.com/yc-duan/fastctx), Copyright (c) 2026 yc-duan,
+used under the Apache License 2.0.
+
+FastCtx is redistributed and/or modified here by the maintainer of
+this distribution. Any such change is that maintainer's own work
+and their sole responsibility. It is not endorsed by, not
+supported by, and not attributable to the author of FastCtx, who
+accepts no liability of any kind arising from this distribution or
+from anything built on top of it.
 
 Third-party notices for the bundled Pdfium build are listed in [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md).
-
-## Contact
-
-FastCtx is created and maintained by [yc-duan](https://github.com/yc-duan). For integration, redistribution, partnership, or anything else, feel free to reach out: dy2958830371@gmail.com.
 
 ## Acknowledgements
 

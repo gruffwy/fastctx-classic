@@ -33,6 +33,12 @@ jobs:
           ./scripts/stage-release-archive.ps1 -Target x86_64-pc-windows-msvc -Binary target/x86_64-pc-windows-msvc/release/fastctx.exe
           ./scripts/finalize-release-assets.ps1
           ./scripts/verify-release-assets.ps1
+      - name: Test the archived executable across two MCP connections
+        timeout-minutes: 4
+        run: |
+          $version = (Select-String -LiteralPath Cargo.toml -Pattern '^version = "([^"]+)"$').Matches[0].Groups[1].Value
+          Expand-Archive -LiteralPath dist/release/fastctx-x86_64-pc-windows-msvc.zip -DestinationPath dist/smoke
+          python -X utf8 scripts/smoke-windows.py dist/smoke/fastctx.exe $version
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64-${{ github.sha }}

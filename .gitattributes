@@ -1,3 +1,7 @@
+# FastCtx Classic: ZIP verification compares these files across Windows and Linux.
+LICENSE-APACHE text eol=lf
+NOTICE text eol=lf
+THIRD_PARTY_LICENSES.md text eol=lf
 tests/compat/v0_1_1/cases/**/expected.text -text
 tests/compat/v0_1_1/raw/** -text
 # Upstream license texts are reproduced byte for byte; some carry CRLF of their
