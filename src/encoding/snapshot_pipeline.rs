@@ -14,7 +14,7 @@ use crate::file_snapshot::SealedSnapshot;
 use crate::operation::TestStage;
 use crate::operation::{WorkCheckpoint, WorkStop};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::{DecoderResult, EncoderResult, Encoding, UTF_8};
+use encoding_rs::{DecoderResult, EncoderResult, Encoding, GB18030, UTF_8};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 
@@ -189,6 +189,31 @@ impl EncodingPipeline<'_> {
             ));
         }
 
+        // chardetng can nominate windows-1252 for short GB18030 files. A valid
+        // four-byte GB18030 sequence is stronger evidence than that fallback,
+        // but the full strict validation below remains mandatory.
+        if nomination.has_gb18030_extension {
+            let detected = automatic_detected(GB18030);
+            let result = self.validate_selected(
+                &detected,
+                PassOptions {
+                    enforce_legacy_hard_checks: true,
+                    scan_legacy_segments: Some(GB18030),
+                    probe_raw_utf8: false,
+                },
+            )?;
+            if let Some(stats) = result.stats {
+                if result.segments_inconsistent {
+                    return Ok(EncodingDecision::Rejected(
+                        EncodingRejection::MixedOrInconsistent {
+                            conflict_hex_offset: None,
+                        },
+                    ));
+                }
+                return Ok(EncodingDecision::Text(validated(detected, stats, false)));
+            }
+        }
+
         let candidate = nomination.encoding;
         let candidate_detected = automatic_detected(candidate);
         let mut memo = ValidationMemo::default();
@@ -257,6 +282,8 @@ impl EncodingPipeline<'_> {
         let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
         let mut conflict_scanner = Some(Utf8PrefixScanner::default());
         let mut conflict_hex_offset = None;
+        let mut gb18030_tail = Vec::new();
+        let mut has_gb18030_extension = false;
         let mut non_ascii_bytes = 0_usize;
         let mut input = [0_u8; DECODE_CHUNK_BYTES];
         loop {
@@ -275,6 +302,16 @@ impl EncodingPipeline<'_> {
             let bytes = &input[..count];
             non_ascii_bytes = non_ascii_bytes
                 .saturating_add(bytes.iter().filter(|byte| !byte.is_ascii()).count());
+            if !has_gb18030_extension {
+                // Keep three bytes so a four-byte sequence split across reader
+                // chunks is still recognized.
+                let mut probe = Vec::with_capacity(gb18030_tail.len() + bytes.len());
+                probe.extend_from_slice(&gb18030_tail);
+                probe.extend_from_slice(bytes);
+                has_gb18030_extension = probe.windows(4).any(is_gb18030_four_byte_sequence);
+                gb18030_tail.clear();
+                gb18030_tail.extend_from_slice(&probe[probe.len().saturating_sub(3)..]);
+            }
             detector.feed(bytes, false);
             if conflict_hex_offset.is_none()
                 && let Some(scanner) = conflict_scanner.as_mut()
@@ -286,6 +323,7 @@ impl EncodingPipeline<'_> {
             encoding: detector.guess(None, Utf8Detection::Deny),
             non_ascii_bytes,
             conflict_hex_offset,
+            has_gb18030_extension,
         })
     }
 
@@ -447,6 +485,15 @@ struct Nomination {
     encoding: &'static Encoding,
     non_ascii_bytes: usize,
     conflict_hex_offset: Option<usize>,
+    has_gb18030_extension: bool,
+}
+
+fn is_gb18030_four_byte_sequence(bytes: &[u8]) -> bool {
+    bytes.len() == 4
+        && (0x81..=0xFE).contains(&bytes[0])
+        && (0x30..=0x39).contains(&bytes[1])
+        && (0x81..=0xFE).contains(&bytes[2])
+        && (0x30..=0x39).contains(&bytes[3])
 }
 
 #[derive(Default)]
@@ -1285,6 +1332,7 @@ mod tests {
         SegmentCacheEntry, SegmentEvidence, SegmentScan, legacy_metrics_for_test, segment_key,
         validate_bytes_for_test, validate_bytes_with_chunk_limit_for_test, validate_source,
     };
+    use crate::encoding::decode_text;
     use crate::encoding::reference_v011::{
         ReferenceDecision, ReferenceOrigin, ReferenceRejection, classify_v011,
     };
@@ -1461,6 +1509,24 @@ mod tests {
         let mut mutated = RoundTripVerifier::new(GBK);
         mutated.observe_source(&[0xD6, 0xD1]);
         assert!(!mutated.push("中", false) || !mutated.finish());
+    }
+
+    #[test]
+    fn automatically_detects_valid_gb18030_four_byte_extensions() {
+        let bytes =
+            b"\xC6\xD5\xCD\xA8\xD6\xD0\xCE\xC4\x95\x32\x82\x36\xC0\xA9\xD5\xB9\xD7\xD6\xB7\xFB\n";
+        let decoded = decode_text(bytes).expect("GB18030 should be trusted text");
+        assert_eq!(decoded.source_encoding.as_deref(), Some("gb18030"));
+        assert_eq!(decoded.text, "普通中文𠀀扩展字符\n");
+    }
+
+    #[test]
+    fn gb18030_detection_survives_a_reader_chunk_boundary() {
+        let mut bytes = vec![b'a'; super::DECODE_CHUNK_BYTES - 2];
+        bytes.extend_from_slice(b"\x95\x32\x82\x36\n");
+        let decoded = decode_text(&bytes).expect("split GB18030 sequence should be trusted text");
+        assert_eq!(decoded.source_encoding.as_deref(), Some("gb18030"));
+        assert!(decoded.text.ends_with("𠀀\n"));
     }
 
     #[test]

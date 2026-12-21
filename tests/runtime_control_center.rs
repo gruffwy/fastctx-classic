@@ -537,6 +537,37 @@ fn live_connection_survives_idle_and_host_exits_only_after_disconnect() {
 }
 
 #[test]
+fn one_connection_remains_usable_after_multiple_idle_windows() {
+    let _serial = runtime_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let event_log = temp.path().join("runtime-events.log");
+    let mut command = server_command(&home, &workspace, &event_log);
+    // Reproduces the historical long-idle probe without making CI wait for 30 minutes.
+    command.env("FASTCTX_TEST_RUNTIME_IDLE_MS", "300");
+    let mut session = McpSession::start(command);
+    let host = wait_for_host_starts(&event_log, 1, PROCESS_DEADLINE)[0];
+
+    for expected in ["resume-1", "resume-2", "resume-3"] {
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(
+            process_is_alive(host),
+            "live connection lost its control center after an idle window"
+        );
+        let resumed = session.call(
+            "run",
+            serde_json::json!({"command": format!("printf {expected}"), "login_shell": false}),
+        );
+        assert!(mcp_text(&resumed).starts_with(expected), "{resumed}");
+    }
+
+    assert!(session.close().success());
+    wait_for_process_exit(host, PROCESS_DEADLINE);
+}
+
+#[test]
 fn running_job_delays_zero_connection_idle_exit() {
     let _serial = runtime_guard();
     let temp = tempfile::tempdir().unwrap();
