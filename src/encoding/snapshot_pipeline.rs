@@ -871,7 +871,9 @@ impl LegacySegmentScannerV2 {
         for byte in input {
             self.pending.push(*byte);
             self.evidence.push(*byte);
-            if *byte == b'\n' && self.evidence.has_evidence() {
+            // A short gb18030 extension line would otherwise mask the UTF-8
+            // evidence on a following line. Keep other legacy sampling intact.
+            if *byte == b'\n' && (self.whole_encoding == GB18030 || self.evidence.has_evidence()) {
                 segment_checkpoint(operation)?;
                 let result = self.inspect_pending();
                 if result != SegmentScan::Continue {
