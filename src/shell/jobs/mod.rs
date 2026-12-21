@@ -629,10 +629,9 @@ fn load_output_snapshot(
             }
             let suffix =
                 log.read_suffix_bounded(unread_first, total_lines, max_lines, max_bytes)?;
+            // FastCtx Classic (Fooljack daab4b4): only select_lines knows
+            // how much of the prefix fits. Deduplicate against that prefix.
             tail = suffix.lines;
-            if let Some(last_head) = head.last().map(|line| line.seq) {
-                tail.retain(|line| line.seq > last_head);
-            }
         }
     }
     let legacy_loss = log.had_irretrievable_loss() || unread_first > requested_first;

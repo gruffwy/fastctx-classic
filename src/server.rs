@@ -1,3 +1,4 @@
+// FastCtx Classic: reserve job controls during long polls (Fooljack daab4b4).
 //! Unified rmcp registration, feature gating, and shared tool state.
 
 use crate::budget::{GLOB_TOKEN_BUDGET_ENV, GREP_TOKEN_BUDGET_ENV, READ_TOKEN_BUDGET_ENV};
@@ -22,6 +23,7 @@ use tokio::sync::Semaphore;
 
 const MAX_FILE_OPERATIONS: usize = 8;
 const MAX_SHELL_OPERATIONS: usize = 16;
+const MAX_JOB_CONTROLS: usize = 2;
 const MAX_REPLACE_OPERATIONS: usize = 8;
 
 /// Optional tool groups published by the single `fastctx` server.
@@ -48,6 +50,7 @@ pub struct FastCtxServer {
     pub(crate) file_permits: Arc<Semaphore>,
     pub(crate) grep_glob_executor: Arc<GrepGlobExecutor>,
     pub(crate) shell_permits: Arc<Semaphore>,
+    pub(crate) job_control_permits: Arc<Semaphore>,
     pub(crate) replace_permits: Arc<Semaphore>,
     pub(crate) session: Arc<SessionContext>,
     pub(crate) activity: Arc<crate::runtime::activity::RuntimeActivity>,
@@ -59,6 +62,7 @@ pub struct SharedRuntime {
     file_permits: Arc<Semaphore>,
     grep_glob_executor: Arc<GrepGlobExecutor>,
     shell_permits: Arc<Semaphore>,
+    job_control_permits: Arc<Semaphore>,
     replace: ReplaceService,
     replace_permits: Arc<Semaphore>,
     activity: Arc<crate::runtime::activity::RuntimeActivity>,
@@ -81,6 +85,7 @@ impl SharedRuntime {
             file_permits: Arc::new(Semaphore::new(MAX_FILE_OPERATIONS)),
             grep_glob_executor,
             shell_permits: Arc::new(Semaphore::new(MAX_SHELL_OPERATIONS)),
+            job_control_permits: Arc::new(Semaphore::new(MAX_JOB_CONTROLS)),
             replace: ReplaceService::new(),
             replace_permits: Arc::new(Semaphore::new(MAX_REPLACE_OPERATIONS)),
             activity,
@@ -154,6 +159,7 @@ impl FastCtxServer {
             file_permits: Arc::clone(&runtime.file_permits),
             grep_glob_executor: Arc::clone(&runtime.grep_glob_executor),
             shell_permits: Arc::clone(&runtime.shell_permits),
+            job_control_permits: Arc::clone(&runtime.job_control_permits),
             replace_permits: Arc::clone(&runtime.replace_permits),
             activity: Arc::clone(&runtime.activity),
             session,
@@ -351,6 +357,16 @@ mod tests {
         ));
         assert!(Arc::ptr_eq(&first.file_permits, &second.file_permits));
         assert!(Arc::ptr_eq(&first.shell_permits, &second.shell_permits));
+        assert!(Arc::ptr_eq(
+            &first.job_control_permits,
+            &second.job_control_permits
+        ));
+        let _all = first
+            .shell_permits
+            .try_acquire_many(super::MAX_SHELL_OPERATIONS as u32)
+            .unwrap();
+        assert!(second.shell_permits.try_acquire().is_err());
+        assert!(second.job_control_permits.try_acquire().is_ok());
         assert!(Arc::ptr_eq(&first.replace_permits, &second.replace_permits));
         assert!(first.replace.shares_locks_with(&second.replace));
         assert!(Arc::ptr_eq(&first.activity, &second.activity));

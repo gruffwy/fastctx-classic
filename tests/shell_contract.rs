@@ -312,6 +312,30 @@ fn foreground_timeout_reports_ring_loss_within_budget() {
 /// (2026-08-08).
 
 #[test]
+fn first_job_page_keeps_the_tail_when_prefix_and_suffix_overlap() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let mut command = shell_command(temp.path(), None);
+    command.env("FASTCTX_JOB_OUTPUT_TOKEN_BUDGET", "512");
+    let mut session = McpSession::start(command);
+    let started = session.call(
+        "run_background",
+        serde_json::json!({"command":"seq 1 2113","login_shell":false}),
+    );
+    let id = started_job_id(mcp_text(&started));
+    let output = wait_for_complete_from_within(&mut session, &id, Some(0), Duration::from_secs(30));
+    let rows = output
+        .lines()
+        .filter_map(|line| line.parse::<usize>().ok())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.first(), Some(&1), "{output}");
+    assert!(rows.ends_with(&[2112, 2113]), "{output}");
+    assert!(rows.windows(2).all(|w| w[0] < w[1]));
+    assert!(fastctx::budget::estimate_tokens(&output) <= 512);
+    assert!(session.close().success());
+}
+
+#[test]
 fn background_log_over_eight_mib_is_complete_and_the_omission_coordinate_reads_back() {
     let _serial = shell_contract_guard();
     let temp = tempfile::tempdir().unwrap();

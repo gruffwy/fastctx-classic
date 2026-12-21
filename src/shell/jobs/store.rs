@@ -490,6 +490,24 @@ pub(crate) fn read_json<T: DeserializeOwned>(
     })
 }
 
+// FastCtx Classic: ported the exit-record recheck from Fooljack daab4b4.
+fn current_status(
+    directory: &Path,
+    alive: impl FnOnce() -> bool,
+) -> Result<JobStatus, JobRegistryError> {
+    let path = directory.join(EXIT_FILE);
+    let exit = || read_json::<ExitRecord>(&path, "job exit record");
+    if let Some(record) = exit()? {
+        return Ok(JobStatus::Exited(record));
+    }
+    if alive() {
+        return Ok(JobStatus::Running);
+    }
+    // The supervisor can publish its immutable exit record and finish
+    // between the first read and the liveness check.
+    Ok(exit()?.map_or(JobStatus::Interrupted, JobStatus::Exited))
+}
+
 pub(crate) fn scan_registry(root: &Path) -> Result<RegistrySnapshot, JobRegistryError> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -556,14 +574,7 @@ pub(crate) fn scan_registry(root: &Path) -> Result<RegistrySnapshot, JobRegistry
             continue;
         };
         validate_schema(&id, meta.schema_version)?;
-        let exit = read_json::<ExitRecord>(&directory.join(EXIT_FILE), "job exit record")?;
-        let status = if let Some(exit) = exit {
-            JobStatus::Exited(exit)
-        } else if identity_is_alive(&meta.supervisor) {
-            JobStatus::Running
-        } else {
-            JobStatus::Interrupted
-        };
+        let status = current_status(&directory, || identity_is_alive(&meta.supervisor))?;
         let ended_sort_key = terminal_sort_key(&directory, &status);
         if !directory.exists() {
             continue;
@@ -628,14 +639,7 @@ pub(crate) fn find_record(root: &Path, job_id: &str) -> Result<Option<JobRecord>
         return Ok(None);
     };
     validate_schema(job_id, meta.schema_version)?;
-    let exit = read_json::<ExitRecord>(&directory.join(EXIT_FILE), "job exit record")?;
-    let status = if let Some(exit) = exit {
-        JobStatus::Exited(exit)
-    } else if identity_is_alive(&meta.supervisor) {
-        JobStatus::Running
-    } else {
-        JobStatus::Interrupted
-    };
+    let status = current_status(&directory, || identity_is_alive(&meta.supervisor))?;
     let ended_sort_key = terminal_sort_key(&directory, &status);
     if !directory.exists() {
         return Ok(None);
@@ -1214,6 +1218,23 @@ mod tests {
         write_atomic_json(&directory.join(EXIT_FILE), &exit).unwrap();
         std::fs::write(directory.join("payload.bin"), vec![b'x'; payload_bytes]).unwrap();
         directory
+    }
+
+    #[test]
+    fn published_exit_wins_a_race_with_the_liveness_check() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("j-abc123");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(matches!(
+            super::current_status(&directory, || false).unwrap(),
+            super::JobStatus::Interrupted
+        ));
+        let status = super::current_status(&directory, || {
+            terminal_job(temp.path(), "j-abc123", 1, 0);
+            false
+        })
+        .unwrap();
+        assert!(matches!(status, super::JobStatus::Exited(exit) if exit.exit_code == 0));
     }
 
     #[test]

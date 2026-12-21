@@ -119,7 +119,8 @@ impl FastCtxServer {
         let excluded_job = request.job_id.clone();
         run_blocking(
             Arc::clone(&self.session),
-            Arc::clone(&self.shell_permits),
+            // FastCtx Classic: job_kill must not wait for polling clients.
+            Arc::clone(&self.job_control_permits),
             GLOBAL_TOKEN_BUDGET_ENV,
             move || status_shell.background_status(Some(&excluded_job)),
             BudgetRetry::Never,
@@ -144,7 +145,7 @@ impl FastCtxServer {
         let status_shell = self.shell.clone();
         run_blocking(
             Arc::clone(&self.session),
-            Arc::clone(&self.shell_permits),
+            Arc::clone(&self.job_control_permits),
             GLOBAL_TOKEN_BUDGET_ENV,
             move || status_shell.background_status(None),
             BudgetRetry::Never,
