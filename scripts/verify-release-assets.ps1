@@ -1,19 +1,14 @@
+# FastCtx Classic: validate the single Windows x64 archive and its executable.
 param(
-    [string]$ReleaseDirectory = "dist/release",
-    [string]$NpmDirectory = "dist/npm"
+    [string]$ReleaseDirectory = "dist/release"
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $releasePath = Join-Path $root $ReleaseDirectory
-$npmPath = Join-Path $root $NpmDirectory
 $version = (Select-String -LiteralPath (Join-Path $root "Cargo.toml") -Pattern '^version = "([^"]+)"$').Matches[0].Groups[1].Value
 $archives = [ordered]@{
     "fastctx-x86_64-pc-windows-msvc.zip" = "fastctx.exe"
-    "fastctx-aarch64-pc-windows-msvc.zip" = "fastctx.exe"
-    "fastctx-x86_64-unknown-linux-gnu.tar.gz" = "fastctx"
-    "fastctx-x86_64-apple-darwin.tar.gz" = "fastctx"
-    "fastctx-aarch64-apple-darwin.tar.gz" = "fastctx"
 }
 $releaseFiles = @($archives.Keys) + @("SHA256SUMS")
 # Declared independently of the staging scripts on purpose: sharing one source
@@ -25,14 +20,6 @@ $licenseFiles = @(
     "THIRD_PARTY_LICENSES.md",
     "THIRD_PARTY_LICENSES_RUST.md"
 )
-$tarCommand = if ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform(
-    [System.Runtime.InteropServices.OSPlatform]::Windows
-)) {
-    Join-Path $env:SystemRoot "System32/tar.exe"
-} else {
-    "tar"
-}
-
 function Assert-ExactFiles([string]$Directory, [string[]]$Expected, [string]$Label) {
     if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
         throw "$Label directory does not exist: $Directory"
@@ -78,19 +65,7 @@ try {
         $destination = Join-Path $workspace ([System.IO.Path]::GetFileNameWithoutExtension($archive.Key))
         New-Item -ItemType Directory -Path $destination | Out-Null
         $assetPath = Join-Path $releasePath $archive.Key
-        if ($archive.Key.EndsWith(".zip")) {
-            Expand-Archive -LiteralPath $assetPath -DestinationPath $destination
-        } else {
-            Push-Location $releasePath
-            try {
-                & $tarCommand -xzf $archive.Key -C $destination
-                if ($LASTEXITCODE -ne 0) {
-                    throw "Cannot extract release archive $($archive.Key)"
-                }
-            } finally {
-                Pop-Location
-            }
-        }
+        Expand-Archive -LiteralPath $assetPath -DestinationPath $destination
         $expectedContents = @($archive.Value) + $licenseFiles
         $actualContents = @(
             Get-ChildItem -LiteralPath $destination -Recurse -File |
@@ -104,39 +79,18 @@ try {
         if ($directories.Count -ne 0) {
             throw "Release archive $($archive.Key) contains a directory; contents must be flat"
         }
-        if (-not $archive.Key.EndsWith(".zip") -and -not [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) {
-            & /usr/bin/test -x (Join-Path $destination $archive.Value)
-            if ($LASTEXITCODE -ne 0) {
-                throw "Unix executable bit was not preserved in $($archive.Key)"
+        foreach ($file in $licenseFiles) {
+            if ((Get-FileHash -LiteralPath (Join-Path $root $file)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $destination $file)).Hash) {
+                throw "License inventory mismatch: $file"
+            }
+        }
+        if ($IsWindows) {
+            $actual = & (Join-Path $destination $archive.Value) --version
+            if ($LASTEXITCODE -ne 0 -or "$actual".Trim() -ne "fastctx $version") {
+                throw "Executable version mismatch: expected fastctx $version, got $actual"
             }
         }
     }
 } finally {
     Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-$npmPackages = [ordered]@{
-    "fastctx-win32-x64-$version.tgz" = "@fastctx/win32-x64"
-    "fastctx-win32-arm64-$version.tgz" = "@fastctx/win32-arm64"
-    "fastctx-linux-x64-$version.tgz" = "@fastctx/linux-x64"
-    "fastctx-darwin-x64-$version.tgz" = "@fastctx/darwin-x64"
-    "fastctx-darwin-arm64-$version.tgz" = "@fastctx/darwin-arm64"
-    "fastctx-$version.tgz" = "fastctx"
-    "codex-fastctx-$version.tgz" = "codex-fastctx"
-}
-Assert-ExactFiles $npmPath @($npmPackages.Keys) "npm workflow artifact"
-foreach ($package in $npmPackages.GetEnumerator()) {
-    Push-Location $npmPath
-    try {
-        $manifestJson = (& $tarCommand -xOf $package.Key "package/package.json" | Out-String)
-        if ($LASTEXITCODE -ne 0) {
-            throw "Cannot read package.json from $($package.Key)"
-        }
-    } finally {
-        Pop-Location
-    }
-    $manifest = $manifestJson | ConvertFrom-Json
-    if ($manifest.name -ne $package.Value -or $manifest.version -ne $version) {
-        throw "npm tarball identity mismatch for $($package.Key): $($manifest.name)@$($manifest.version)"
-    }
 }

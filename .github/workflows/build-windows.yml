@@ -1,0 +1,42 @@
+name: Build Windows
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      FASTCTX_DISTRIBUTION: github-release
+      FASTCTX_PDFIUM_CACHE_DIR: ${{ github.workspace }}/.pdfium-archive-cache
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: ./scripts/prepare-git-bash.ps1
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: classic-release
+      - uses: actions/cache@v4
+        with:
+          path: .pdfium-archive-cache
+          key: pdfium-x64-${{ hashFiles('build.rs') }}
+      - name: Compile the Windows x64 executable with PDF support
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Package and check the distribution
+        run: |
+          ./scripts/stage-release-archive.ps1 -Target x86_64-pc-windows-msvc -Binary target/x86_64-pc-windows-msvc/release/fastctx.exe
+          ./scripts/finalize-release-assets.ps1
+          ./scripts/verify-release-assets.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-${{ github.sha }}
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

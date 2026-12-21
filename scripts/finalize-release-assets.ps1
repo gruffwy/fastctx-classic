@@ -1,3 +1,4 @@
+# FastCtx Classic: publish only the Windows x64 archive.
 param(
     [string]$ReleaseDirectory = "dist/release"
 )
@@ -5,13 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $directory = Join-Path $root $ReleaseDirectory
-$expectedArchives = @(
-    "fastctx-x86_64-pc-windows-msvc.zip",
-    "fastctx-aarch64-pc-windows-msvc.zip",
-    "fastctx-x86_64-unknown-linux-gnu.tar.gz",
-    "fastctx-x86_64-apple-darwin.tar.gz",
-    "fastctx-aarch64-apple-darwin.tar.gz"
-)
+$expectedArchives = @("fastctx-x86_64-pc-windows-msvc.zip")
 
 if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
     throw "Release directory does not exist: $directory"
