@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Persistent background jobs whose supervisors and records outlive every MCP server session.
 
 pub(crate) mod admission;

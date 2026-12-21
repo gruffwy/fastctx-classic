@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Shared MCP server plumbing for bounded blocking work and content conversion.
 
 use crate::background_status::{BackgroundDecorator, BackgroundStatus};
@@ -12,7 +13,8 @@ use crate::operation::{OpError, OperationCtx, RequestWorkGuard};
 use crate::operation::{TestStage, TestStageHook};
 use crate::session::SessionContext;
 use rmcp::model::RequestId;
-use rmcp::model::{CallToolResult, ContentBlock, ImageContent, Meta};
+// FastCtx Classic: rmcp 3 uses MetaObject for image metadata.
+use rmcp::model::{CallToolResult, ContentBlock, ImageContent, MetaObject};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -556,7 +558,7 @@ pub(crate) fn into_mcp_result(response: ToolResponse) -> CallToolResult {
             } => {
                 let image = ImageContent::new(data, mime_type);
                 if detail == Some(ImageDetail::High) {
-                    let mut meta = Meta::new();
+                    let mut meta = MetaObject::new();
                     meta.0.insert(
                         "codex/imageDetail".to_string(),
                         serde_json::Value::String("high".to_string()),

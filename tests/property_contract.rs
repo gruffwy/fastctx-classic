@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 mod common;
 
 use common::{McpSession, glob_files, grep_files, mcp_text, normalized, text, write};

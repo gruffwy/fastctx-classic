@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 use fastctx::ToolContent;
 use fastctx::read_tool::{ReadRequest, read_file};
 

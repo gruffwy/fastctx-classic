@@ -1,3 +1,4 @@
+<!-- FastCtx Classic: adapted from sageri 0d59d3f. -->
 # Foreground run timeout
 
 When `run` reaches `timeout_ms`, it terminates the process tree and drains the

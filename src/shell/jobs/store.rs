@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Directory-backed job registry, direct/legacy log reads, atomic records, and terminal reaping.
 
 use super::JobRegistryError;

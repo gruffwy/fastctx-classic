@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Installation-source detection, cached discovery, and classified update failures.
 
 use super::cache::{self, CachedOutcome, CheckStatus};
@@ -21,8 +22,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
-const GITHUB_LATEST_URL: &str = "https://github.com/yc-duan/fastctx/releases/latest";
-const GITHUB_RELEASE_BASE: &str = "https://github.com/yc-duan/fastctx/releases/download";
+// FastCtx Classic: use only the maintenance fork for GitHub releases.
+const GITHUB_LATEST_URL: &str = "https://github.com/gruffwy/fastctx-classic/releases/latest";
+const GITHUB_RELEASE_BASE: &str = "https://github.com/gruffwy/fastctx-classic/releases/download";
 const GITHUB_RELEASE_DISTRIBUTION: &str = "github-release";
 const NPM_QUERY_TIMEOUT: Duration = Duration::from_secs(8);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(6);
@@ -1524,7 +1526,7 @@ fn parse_latest_redirect(status: u16, location: Option<&str>) -> Result<Version,
         .ok_or_else(|| transient("GitHub latest-release redirect omitted its Location header"))?;
     let url = Url::parse(location)
         .map_err(|error| transient(format!("GitHub returned an invalid redirect URL: {error}")))?;
-    const TAG_PREFIX: &str = "/yc-duan/fastctx/releases/tag/";
+    const TAG_PREFIX: &str = "/gruffwy/fastctx-classic/releases/tag/";
     if url.scheme() != "https"
         || url.host_str() != Some("github.com")
         || url.query().is_some()
@@ -1534,7 +1536,7 @@ fn parse_latest_redirect(status: u16, location: Option<&str>) -> Result<Version,
         || !url.path().starts_with(TAG_PREFIX)
     {
         return Err(transient(
-            "GitHub latest-release redirect pointed outside yc-duan/fastctx",
+            "GitHub latest-release redirect pointed outside gruffwy/fastctx-classic",
         ));
     }
     let tag = &url.path()[TAG_PREFIX.len()..];
@@ -1647,6 +1649,21 @@ mod tests {
     use semver::Version;
 
     use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn classic_updates_require_the_fork_and_a_stable_tag() {
+        let root = "https://github.com/gruffwy/fastctx-classic/releases/tag";
+        assert_eq!(
+            super::parse_latest_redirect(302, Some(&format!("{root}/v0.2.9"))).ok(),
+            Some(Version::new(0, 2, 9))
+        );
+        for location in [
+            format!("{root}/v1.0.0-beta.1"),
+            "https://github.com/yc-duan/fastctx/releases/tag/v1.0.0".to_owned(),
+        ] {
+            assert!(super::parse_latest_redirect(302, Some(&location)).is_err());
+        }
+    }
 
     #[test]
     fn official_version_authority_cannot_be_elevated_by_a_newer_mirror() {

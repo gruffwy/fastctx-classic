@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Shell output capture, bounded presentation windows, and terminal status notes.
 
 use crate::budget::{

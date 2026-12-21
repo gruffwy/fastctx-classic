@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Request-ordered text batching with one shared token budget and exact continuations.
 
 use super::{BatchReadEntry, ReadRequest, image_file, pdf, text_file};

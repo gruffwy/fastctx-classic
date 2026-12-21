@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Sixteen-byte paged hexadecimal view for any regular file.
 
 use super::DEFAULT_HEX_LINE_LIMIT;

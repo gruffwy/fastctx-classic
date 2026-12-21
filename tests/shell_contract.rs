@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 mod common;
 
 use common::{McpSession, mcp_text, normalized};

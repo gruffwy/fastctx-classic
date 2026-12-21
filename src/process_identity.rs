@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Cross-platform process identities and direct-parent lifecycle monitoring.
 
 use serde::{Deserialize, Serialize};

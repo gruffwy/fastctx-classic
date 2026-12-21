@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Full-screen ratatui control terminal.
 
 mod app;
@@ -352,10 +353,10 @@ mod tests {
                     target_version: "99.88.77".to_string(),
                     archive_name: "fixture.zip".to_string(),
                     archive_url:
-                        "https://github.com/yc-duan/fastctx/releases/download/v99.88.77/fixture.zip"
+                        "https://github.com/gruffwy/fastctx-classic/releases/download/v99.88.77/fixture.zip"
                             .to_string(),
                     checksums_url:
-                        "https://github.com/yc-duan/fastctx/releases/download/v99.88.77/SHA256SUMS"
+                        "https://github.com/gruffwy/fastctx-classic/releases/download/v99.88.77/SHA256SUMS"
                             .to_string(),
                 },
             )))

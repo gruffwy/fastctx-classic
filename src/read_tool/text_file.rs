@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Strict incremental decoding, line collection, and budget closure for text reads.
 
 use super::{

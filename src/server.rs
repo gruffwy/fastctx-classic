@@ -15,7 +15,7 @@ use crate::session::SessionContext;
 use crate::shell::FastShell;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerInfo};
+use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use std::sync::Arc;
@@ -289,9 +289,9 @@ impl FastCtxServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FastCtxServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         self.activity.touch();
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(
                 env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION"),
@@ -305,12 +305,22 @@ impl ServerHandler for FastCtxServer {
             ))
     }
 
-    // The three `resources/*` methods stay on the rmcp defaults on purpose: both list methods
-    // answer with an empty list, and `resources/read` answers method-not-found. Overriding them
-    // to reject uniformly (added 0.2.2, reverted 2026-08-01) turned "this server has none" into a
-    // failure, and a failed call makes a model retry with a different `server` argument rather
-    // than switch tools — users reported chains of invented server names that the empty list
-    // never produced. Do not reintroduce an override without evidence from a released build.
+    // Preserve the 0.2.6 empty discovery lists with rmcp 3 (Fooljack daab4b4).
+    async fn list_resources(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        Ok(Default::default())
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourceTemplatesResult, rmcp::ErrorData> {
+        Ok(Default::default())
+    }
 }
 
 #[cfg(test)]

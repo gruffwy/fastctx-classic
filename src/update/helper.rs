@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Copied updater helper, verified installation, rollback, restart, and finalization.
 
 use super::model::{
@@ -817,7 +818,11 @@ fn extract_zip_binary(bytes: &[u8]) -> Result<ExtractedBinary, String> {
         let mut entry = archive
             .by_index(index)
             .map_err(|error| format!("release zip entry {index} is invalid: {error}"))?;
-        let name = validate_flat_archive_name(entry.name())?.to_string();
+        // FastCtx Classic: zip 9 reports invalid entry names explicitly.
+        let entry_name = entry
+            .name()
+            .map_err(|error| format!("invalid release zip entry name: {error}"))?;
+        let name = validate_flat_archive_name(&entry_name)?.to_string();
         if !names.insert(name.clone()) {
             return Err(format!("release zip contains duplicate entry {name}"));
         }
@@ -909,6 +914,7 @@ fn validate_archive_contents(names: &BTreeSet<String>, binary_name: &str) -> Res
         "LICENSE-APACHE".to_string(),
         "NOTICE".to_string(),
         "THIRD_PARTY_LICENSES.md".to_string(),
+        "THIRD_PARTY_LICENSES_RUST.md".to_string(),
     ]);
     if names != &expected {
         let missing = expected.difference(names).cloned().collect::<Vec<_>>();
@@ -1320,7 +1326,8 @@ fn validate_plan(plan: &UpdatePlan) -> Result<(), String> {
             }
             validate_release_url(archive_url)?;
             validate_release_url(checksums_url)?;
-            let base = format!("https://github.com/yc-duan/fastctx/releases/download/v{target}");
+            let base =
+                format!("https://github.com/gruffwy/fastctx-classic/releases/download/v{target}");
             if archive_url != &format!("{base}/{archive_name}")
                 || checksums_url != &format!("{base}/SHA256SUMS")
             {
@@ -1614,9 +1621,9 @@ fn validate_release_url(value: &str) -> Result<(), String> {
         || url.host_str() != Some("github.com")
         || !url
             .path()
-            .starts_with("/yc-duan/fastctx/releases/download/")
+            .starts_with("/gruffwy/fastctx-classic/releases/download/")
     {
-        return Err("release URL is outside yc-duan/fastctx".to_string());
+        return Err("release URL is outside gruffwy/fastctx-classic".to_string());
     }
     Ok(())
 }
@@ -1626,7 +1633,7 @@ fn validate_download_response_url(value: &str) -> Result<(), String> {
     let allowed = match url.host_str() {
         Some("github.com") => url
             .path()
-            .starts_with("/yc-duan/fastctx/releases/download/"),
+            .starts_with("/gruffwy/fastctx-classic/releases/download/"),
         Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com") => true,
         _ => false,
     };
@@ -1877,6 +1884,19 @@ mod tests {
     }
 
     #[test]
+    fn classic_zip_requires_both_license_inventories() {
+        let mut entries = release_entries("fastctx.exe");
+        let binary = extract_release_binary("classic.zip", &make_zip(&entries, 0o755)).unwrap();
+        assert_eq!(binary.bytes, b"release binary");
+        entries.retain(|(name, _)| *name != "THIRD_PARTY_LICENSES_RUST.md");
+        assert!(
+            extract_release_binary("classic.zip", &make_zip(&entries, 0o755))
+                .unwrap_err()
+                .contains("missing: THIRD_PARTY_LICENSES_RUST.md")
+        );
+    }
+
+    #[test]
     fn archives_reject_traversal_duplicates_missing_licenses_and_non_executable_tar_binary() {
         let mut traversal = release_entries("fastctx.exe");
         traversal[0].0 = "../fastctx.exe";
@@ -1916,6 +1936,7 @@ mod tests {
             ("LICENSE-APACHE", b"Apache"),
             ("NOTICE", b"Notice"),
             ("THIRD_PARTY_LICENSES.md", b"Third party"),
+            ("THIRD_PARTY_LICENSES_RUST.md", b"Rust licenses"),
         ]
     }
 
