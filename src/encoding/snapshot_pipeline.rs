@@ -1,4 +1,5 @@
-//! Decision-equivalent encoding validation over immutable snapshots.
+//! Strict encoding validation over immutable snapshots.
+// Modified for FastCtx Classic to recognize GB18030 extensions in Chinese text.
 
 use super::{
     BINARY_PROBE_BYTES, ByteSource, DECODE_CHUNK_BYTES, DetectedEncoding, EncodingDecision,
@@ -14,9 +15,11 @@ use crate::file_snapshot::SealedSnapshot;
 use crate::operation::TestStage;
 use crate::operation::{WorkCheckpoint, WorkStop};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::{DecoderResult, EncoderResult, Encoding, GB18030, UTF_8};
+use encoding_rs::{DecoderResult, EncoderResult, Encoding, GB18030, GBK, UTF_8};
+use regex::Regex;
 use std::collections::VecDeque;
 use std::io::{self, Read};
+use std::sync::LazyLock;
 
 const SEGMENT_CACHE_CAPACITY: usize = 256;
 const SEGMENT_COMPACT_THRESHOLD: usize = 16 * 1024;
@@ -189,35 +192,21 @@ impl EncodingPipeline<'_> {
             ));
         }
 
-        // chardetng can nominate windows-1252 for short GB18030 files. A valid
-        // four-byte GB18030 sequence is stronger evidence than that fallback,
-        // but the full strict validation below remains mandatory.
-        if nomination.has_gb18030_extension {
-            let detected = automatic_detected(GB18030);
-            let result = self.validate_selected(
-                &detected,
-                PassOptions {
-                    enforce_legacy_hard_checks: true,
-                    scan_legacy_segments: Some(GB18030),
-                    probe_raw_utf8: false,
-                },
-            )?;
-            if let Some(stats) = result.stats {
-                if result.segments_inconsistent {
-                    return Ok(EncodingDecision::Rejected(
-                        EncodingRejection::MixedOrInconsistent {
-                            conflict_hex_offset: None,
-                        },
-                    ));
-                }
-                return Ok(EncodingDecision::Text(validated(detected, stats, false)));
-            }
-        }
-
-        let candidate = nomination.encoding;
-        let candidate_detected = automatic_detected(candidate);
+        // Prefer a trusted existing classification. GBK cannot round-trip a
+        // four-byte extension, so retry with gb18030 before reporting ambiguity.
         let mut memo = ValidationMemo::default();
-        if nomination.non_ascii_bytes >= LEGACY_EVIDENCE_BYTES {
+        let nominated =
+            (nomination.non_ascii_bytes >= LEGACY_EVIDENCE_BYTES).then_some(nomination.encoding);
+        let extension = nomination.has_gb18030_extension.then_some(GB18030);
+        // A single-byte guess is never trusted by itself. Check the extension
+        // first in that case so a valid GBK line cannot veto the whole file.
+        let order = if nomination.encoding.is_single_byte() {
+            [extension, nominated]
+        } else {
+            [nominated, extension]
+        };
+        for candidate in order.into_iter().flatten() {
+            let candidate_detected = automatic_detected(candidate);
             let result = self.validate_selected(
                 &candidate_detected,
                 PassOptions {
@@ -282,7 +271,7 @@ impl EncodingPipeline<'_> {
         let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
         let mut conflict_scanner = Some(Utf8PrefixScanner::default());
         let mut conflict_hex_offset = None;
-        let mut gb18030_tail = Vec::new();
+        let mut window = [0_u8; 4];
         let mut has_gb18030_extension = false;
         let mut non_ascii_bytes = 0_usize;
         let mut input = [0_u8; DECODE_CHUNK_BYTES];
@@ -300,17 +289,15 @@ impl EncodingPipeline<'_> {
                 break;
             }
             let bytes = &input[..count];
-            non_ascii_bytes = non_ascii_bytes
-                .saturating_add(bytes.iter().filter(|byte| !byte.is_ascii()).count());
-            if !has_gb18030_extension {
-                // Keep three bytes so a four-byte sequence split across reader
-                // chunks is still recognized.
-                let mut probe = Vec::with_capacity(gb18030_tail.len() + bytes.len());
-                probe.extend_from_slice(&gb18030_tail);
-                probe.extend_from_slice(bytes);
-                has_gb18030_extension = probe.windows(4).any(is_gb18030_four_byte_sequence);
-                gb18030_tail.clear();
-                gb18030_tail.extend_from_slice(&probe[probe.len().saturating_sub(3)..]);
+            for &byte in bytes {
+                non_ascii_bytes = non_ascii_bytes.saturating_add(usize::from(!byte.is_ascii()));
+                if !has_gb18030_extension {
+                    // Carry the last three bytes across reads without copying a chunk.
+                    window.rotate_left(1);
+                    window[3] = byte;
+                    has_gb18030_extension =
+                        matches!(window, [0x81..=0xfe, b'0'..=b'9', 0x81..=0xfe, b'0'..=b'9']);
+                }
             }
             detector.feed(bytes, false);
             if conflict_hex_offset.is_none()
@@ -354,6 +341,9 @@ impl EncodingPipeline<'_> {
             .scan_legacy_segments
             .map(LegacySegmentScannerV2::new);
         let mut segments_inconsistent = false;
+        // A price like Windows-1252 "£1£2" can also round-trip as a single
+        // gb18030 scalar. Require Han text for this automatic fallback only.
+        let mut needs_han = options.scan_legacy_segments == Some(GB18030);
         let mut stats = ValidationStats::default();
         let mut skip_bom = detected.bom_len as usize;
         let mut input = [0_u8; DECODE_CHUNK_BYTES];
@@ -388,6 +378,10 @@ impl EncodingPipeline<'_> {
             {
                 return Ok(PassResult::invalid());
             }
+            if needs_han {
+                static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
+                needs_han = !HAN.is_match(decoded);
+            }
             stats.observe(decoded);
 
             if !segments_inconsistent && let Some(scanner) = segments.as_mut() {
@@ -402,6 +396,9 @@ impl EncodingPipeline<'_> {
             }
         }
 
+        if needs_han {
+            return Ok(PassResult::invalid());
+        }
         if let Some(verifier) = roundtrip.as_mut()
             && !verifier.finish()
         {
@@ -486,14 +483,6 @@ struct Nomination {
     non_ascii_bytes: usize,
     conflict_hex_offset: Option<usize>,
     has_gb18030_extension: bool,
-}
-
-fn is_gb18030_four_byte_sequence(bytes: &[u8]) -> bool {
-    bytes.len() == 4
-        && (0x81..=0xFE).contains(&bytes[0])
-        && (0x30..=0x39).contains(&bytes[1])
-        && (0x81..=0xFE).contains(&bytes[2])
-        && (0x30..=0x39).contains(&bytes[3])
 }
 
 #[derive(Default)]
@@ -1145,7 +1134,12 @@ impl SegmentCache {
                 candidate
             }
         };
-        let result = if std::ptr::eq(candidate, whole_encoding) || candidate.is_single_byte() {
+        // An ordinary Chinese line can be wholly GBK even when another line
+        // needs four bytes. The whole file has its own strict round-trip check.
+        let result = if std::ptr::eq(candidate, whole_encoding)
+            || (whole_encoding == GB18030 && candidate == GBK)
+            || candidate.is_single_byte()
+        {
             false
         } else if let Some((_, result)) = entry
             .validations
@@ -1527,6 +1521,47 @@ mod tests {
         let decoded = decode_text(&bytes).expect("split GB18030 sequence should be trusted text");
         assert_eq!(decoded.source_encoding.as_deref(), Some("gb18030"));
         assert!(decoded.text.ends_with("𠀀\n"));
+    }
+
+    #[test]
+    fn gb18030_allows_gbk_lines_but_preserves_utf8_conflict_checks() {
+        let mut bytes = b"\xD6\xD0".repeat(32);
+        bytes.extend_from_slice(b"\r\n\x95\x32\x82\x36");
+        for chunk in [1, 2, 3, 7, 31, 4096] {
+            let decision = validate_bytes_with_chunk_limit_for_test(&bytes, None, chunk);
+            let EncodingDecision::Text(file) = decision else {
+                panic!("chunk={chunk}: GBK line misclassified as mixed");
+            };
+            assert_eq!(file.encoding_label(), "gb18030");
+            assert_eq!(file.total_lines, 2);
+        }
+        bytes.push(b'\n');
+        bytes.extend_from_slice("界".repeat(12).as_bytes());
+        assert!(matches!(
+            validate_bytes_for_test(&bytes, None),
+            EncodingDecision::Rejected(EncodingRejection::MixedOrInconsistent { .. })
+        ));
+    }
+
+    #[test]
+    fn gb18030_shape_alone_does_not_override_ambiguity_or_explicit_labels() {
+        let prices = b"Price: \xA31\xA32";
+        assert!(decode_text(prices).is_none());
+        assert!(matches!(
+            validate_bytes_for_test(prices, Some("gb18030")),
+            EncodingDecision::Text(_)
+        ));
+        for invalid in [
+            b"\xD6\xD0\x95\x32\x82\x36\x95\x32\x82",
+            b"\xD6\xD0\x95\x32\x82\x36\xFF\xFE\xFF",
+        ] {
+            assert!(decode_text(invalid).is_none());
+        }
+        assert!(matches!(
+            validate_bytes_for_test(b"\x95\x32\x82\x36", Some("utf-8")),
+            EncodingDecision::Rejected(EncodingRejection::ExplicitMalformed { .. })
+        ));
+        assert!(decode_text(b"\xD6\xD0\x95\x32\x82\x36\0").is_none());
     }
 
     #[test]

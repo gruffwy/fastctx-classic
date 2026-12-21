@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
 import time
 
 
@@ -74,7 +75,41 @@ class Session:
         return "\n".join(item["text"] for item in result["content"])
 
 
-def exercise(exe, version, duration, home):
+def probe_idle(exe, version, workdir, env, seconds):
+    """Keep the original stdio pipes silent, then make grep the first request."""
+    source = workdir / "smoke-windows.py"
+    with Session(exe, workdir, env) as client:
+        # Bound a stalled handshake or response without restarting a dead proxy.
+        timer = threading.Timer(seconds + 90, client.process.kill)
+        timer.start()
+        try:
+            client.initialize(version)
+            before = client.call("inspect_local_file", file_path=str(source), limit=1)
+            check("Exercise the shipped" in before, before)
+            pid = client.process.pid
+            print(json.dumps({"version": version, "pid": pid, "idle_seconds": seconds,
+                              "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}), flush=True)
+            start = time.monotonic()
+            time.sleep(seconds)
+            elapsed = time.monotonic() - start
+            check(client.process.poll() is None, "proxy exited while idle")
+            resume = time.perf_counter()
+            match = client.call("grep", path=str(source), pattern="^class Session:",
+                                output_mode="content")
+            latency = time.perf_counter() - resume
+            check("class Session:" in match, match)
+            after = client.call("inspect_local_file", file_path=str(source), limit=1)
+            check(after == before, after)
+            output = client.call("run", command="printf resumed", login_shell=False)
+            check(output.startswith("resumed") and "exited 0" in output, output)
+            print(json.dumps({"pid": pid, "elapsed_seconds": round(elapsed, 3),
+                              "first_grep_ms": round(latency * 1000, 2),
+                              "read": True, "run": True}), flush=True)
+        finally:
+            timer.cancel()
+
+
+def exercise(exe, version, duration, home, idle_seconds):
     base = home / "文件 测试"
     base.mkdir()
     env = {k: os.environ[k] for k in (
@@ -90,16 +125,19 @@ def exercise(exe, version, duration, home):
         (home / path).mkdir(exist_ok=True)
         env[key] = str(home / path)
     env.update(HOMEDRIVE=home.drive, HOMEPATH=str(home)[len(home.drive):],
-               FASTCTX_TEST_RUNTIME_IDLE_MS="500",
                USERNAME="classic-smoke", POWERSHELL_TELEMETRY_OPTOUT="1",
                POWERSHELL_UPDATECHECK="Off", LANG="en_US.UTF-8")
+    workdir = Path(__file__).resolve().parent
+    if idle_seconds:
+        probe_idle(exe, version, workdir, env, idle_seconds)
+        return
+    env["FASTCTX_TEST_RUNTIME_IDLE_MS"] = "500"
     fixture = base / "审图.java"
     fixture.write_bytes("class A {}\r\n// 结构审查\r\n".encode("gbk"))
     empty = base / "empty.txt"
     empty.touch()
     # Windows holds the control center's working directory open during idle
     # shutdown. Keep that directory outside the disposable fixture tree.
-    workdir = Path(__file__).resolve().parent
     with Session(exe, workdir, env) as first:
         first.initialize(version)
         found = first.call("glob", pattern=["*.java"], path=str(base))
@@ -151,8 +189,10 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("version")
     parser.add_argument("--seconds", type=int, default=12, choices=range(6, 121), metavar="6..120")
+    parser.add_argument("--idle-seconds", type=int, choices=range(1, 86401), metavar="1..86400",
+                        help="Run only the same-connection idle probe, without test overrides")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="classic-mcp-") as directory:
         exercise(args.exe.resolve(strict=True), args.version, args.seconds,
-                 Path(directory))
+                 Path(directory), args.idle_seconds)
         time.sleep(2)

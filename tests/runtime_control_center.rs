@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Control-center runtime contracts.
 //!
 //! The whole suite rests on the `FASTCTX_TEST_*` runtime hooks — the idle-timeout override, the
@@ -545,7 +546,7 @@ fn one_connection_remains_usable_after_multiple_idle_windows() {
     std::fs::create_dir_all(&workspace).unwrap();
     let event_log = temp.path().join("runtime-events.log");
     let mut command = server_command(&home, &workspace, &event_log);
-    // Reproduces the historical long-idle probe without making CI wait for 30 minutes.
+    // Exercise repeated idle windows in CI. The release probe uses real elapsed time.
     command.env("FASTCTX_TEST_RUNTIME_IDLE_MS", "300");
     let mut session = McpSession::start(command);
     let host = wait_for_host_starts(&event_log, 1, PROCESS_DEADLINE)[0];

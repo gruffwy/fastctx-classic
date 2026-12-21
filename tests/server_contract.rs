@@ -1,3 +1,4 @@
+// Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 mod common;
 
 #[cfg(feature = "pdf")]
@@ -34,6 +35,42 @@ fn fastctx_command_for_home(home: &std::path::Path) -> Command {
         .env("HOME", home)
         .env("USERPROFILE", home);
     command
+}
+
+#[test]
+fn gb18030_extension_is_read_and_found_without_encoding_hints() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("项目 文件.txt");
+    // Original failing CRLF fixture, independent of the encoder under test.
+    let bytes = b"case-gb18030\r\n\xbd\xe1\xb9\xb9\xc9\xf3\xb2\xe9\xcd\xa8\xb9\xfd\xa3\xac\
+                  \xb9\xa4\xb3\xcc\xb1\xe0\xba\xc5 ABC123\xa3\xac\xcd\xbc\xd6\xbd\xc7\xa9\
+                  \xd5\xc2\xcd\xea\xb3\xc9\xa1\xa3\x95\x32\x82\x36\r\n\xbd\xe1\xca\xf8 END88";
+    write(&file, bytes);
+    let mut command = fastctx_command();
+    command.arg("serve");
+    let mut session = common::McpSession::start(command);
+    let expected = "结构审查通过，工程编号 ABC123，图纸签章完成。𠀀";
+    for args in [
+        serde_json::json!({"file_path": normalized(&file)}),
+        serde_json::json!({"files": [{"path": normalized(&file)}]}),
+    ] {
+        let read = session.call("inspect_local_file", args);
+        assert!(common::mcp_text(&read).contains(expected), "{read}");
+    }
+    for path in [file.as_path(), dir.path()] {
+        let hit = session.call(
+            "grep",
+            serde_json::json!({
+                "path": normalized(path), "pattern": "𠀀",
+                "output_mode": "content", "line_numbers": true
+            }),
+        );
+        assert!(
+            common::mcp_text(&hit).contains(&format!("2:{expected}")),
+            "{hit}"
+        );
+    }
+    assert!(session.close().success());
 }
 
 #[test]

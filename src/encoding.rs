@@ -2,7 +2,7 @@
 
 use crate::file_snapshot::{SealedSnapshot, SnapshotReader};
 use encoding_rs::{
-    BIG5, DecoderResult, EUC_KR, EncoderResult, Encoding, GB18030, GBK, SHIFT_JIS, UTF_8, UTF_16BE,
+    BIG5, DecoderResult, EUC_KR, EncoderResult, Encoding, GBK, SHIFT_JIS, UTF_8, UTF_16BE,
     UTF_16LE, WINDOWS_1252,
 };
 use std::fs::File;
@@ -300,8 +300,7 @@ fn next_char_boundary(text: &str, start: usize, maximum_bytes: usize) -> usize {
 }
 
 fn is_editable_stateless_encoding(encoding: &'static Encoding) -> bool {
-    encoding == GB18030
-        || encoding == GBK
+    encoding == GBK
         || encoding == SHIFT_JIS
         || encoding == BIG5
         || encoding == EUC_KR
