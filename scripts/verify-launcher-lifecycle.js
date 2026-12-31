@@ -785,7 +785,7 @@ async function main() {
   await assertMcpTools(['serve'], ['inspect_local_file', 'grep', 'glob', 'replace']);
   await assertMcpTools(
     ['serve', '--enable-shell'],
-    ['inspect_local_file', 'grep', 'glob', 'replace', 'run', 'run_background', 'job_output', 'job_kill', 'job_list'],
+    ['inspect_local_file', 'grep', 'glob', 'replace', 'run', 'run_background', 'job_output', 'job_kill', 'job_list', 'job_search'],
   );
   await assertMcpTools(
     ['serve', '--enable-edit'],
@@ -793,14 +793,14 @@ async function main() {
   );
   await assertMcpTools(
     ['serve', '--enable-shell', '--enable-edit'],
-    ['inspect_local_file', 'grep', 'glob', 'replace', 'run', 'run_background', 'job_output', 'job_kill', 'job_list'],
+    ['inspect_local_file', 'grep', 'glob', 'replace', 'run', 'run_background', 'job_output', 'job_kill', 'job_list', 'job_search'],
   );
   await assertStdinEofClosesNativeChild();
   await assertHardParentDeathClosesNativeChild();
   await assertSignalIsForwarded('SIGINT');
   await assertSignalIsForwarded('SIGTERM');
   console.log(
-    `launcher lifecycle verified on ${process.platform}-${process.arch}: provenance, handoff, MCP 4/9, EOF, parent death, signals`,
+    `launcher lifecycle verified on ${process.platform}-${process.arch}: provenance, handoff, MCP 4/10, EOF, parent death, signals`,
   );
 }
 

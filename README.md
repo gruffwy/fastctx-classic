@@ -26,7 +26,7 @@ The tools cover the main parts of a coding task:
 - `grep` searches file contents;
 - `glob` finds files;
 - `replace` performs mechanical batch replacement;
-- `run`, `run_background`, `job_output`, `job_kill`, and `job_list` execute Bash commands and manage persistent long-running jobs.
+- `run`, `run_background`, `job_output`, `job_search`, `job_kill`, and `job_list` execute Bash commands and manage persistent long-running jobs.
 
 This greatly reduces the attention the model spends on tool mechanics, such as checking whether a PowerShell command is correct. It improves context efficiency and helps tasks finish faster with better results.
 
@@ -84,7 +84,7 @@ max_file_size_mib = 512
 
 ## Tools
 
-FastCtx provides nine MCP tools:
+FastCtx provides ten MCP tools:
 
 | Tool | Purpose |
 |---|---|
@@ -95,10 +95,11 @@ FastCtx provides nine MCP tools:
 | `run` | Run a Bash command in the foreground |
 | `run_background` | Start a background Bash job |
 | `job_output` | Query a background job and show its newest unseen output |
+| `job_search` | Search saved background output and return original log line numbers |
 | `job_kill` | Stop the full process tree of a background job |
 | `job_list` | Rediscover running and retained finished jobs |
 
-`inspect_local_file`, `grep`, `glob`, and `replace` are published by default. The other five tools are enabled with the **Bash terminal** setting in the control terminal. Once enabled, they share the `mcp__fastctx` namespace with the file tools; how a host spells an individual tool inside that namespace is the host's own convention.
+`inspect_local_file`, `grep`, `glob`, and `replace` are published by default. Enable the shell tools with the **Bash terminal** setting in the control terminal. Once enabled, they share the `mcp__fastctx` namespace with the file tools; how a host spells an individual tool inside that namespace is the host's own convention.
 
 ### `inspect_local_file`
 
@@ -304,6 +305,10 @@ While one MCP session has jobs that it started or queried, every successful text
 `job_output` queries a background job, including jobs started in earlier sessions, and reports `running`, `exited`, or `interrupted` together with the newest output the caller has not been shown. `wait_ms` (0–240000, default 30000) is how long the query may take: it returns as soon as the job ends and otherwise waits the window out; intermediate lines do not end the wait. Pass `wait_ms=0` for an immediate snapshot, and raise it only when there is nothing else to do because the call blocks. Long current-format output is windowed — the newest lines that fit, plus the start of the log on the first call — and a note names the exact lines that were skipped and the log path to read them from. Line numbers in that log are the same `seq` numbers `after_seq` takes, so moving between the two tools needs no translation. Records written by the preceding segmented format remain readable, including while an older supervisor is still appending, but they do not advertise direct log coordinates and cannot recover bytes that their original rolling window already evicted.
 
 `Complete` appears only after the job ends; a development server or watcher may never reach it. Before the per-job disk ceiling is reached, anything a response leaves out is still one `inspect_local_file` or `grep` away. After the ceiling is reached, `job_output` and the Jobs dashboard identify the last retained sequence and explain that the supervisor continued draining without persistence. The compatibility limitation above applies only to records created by the preceding format.
+
+### `job_search`
+
+Pass `job_id` and a case-sensitive regex `pattern`, or set `literal: true` for a plain-text match. Results include original line numbers, excerpts, and one context line on each side by default. To page through a large log, reuse the query with the reported `after_seq`. The search reads a snapshot without waiting and has its own cursor. Use `encoding` to override the job's source encoding.
 
 ### `job_kill`
 

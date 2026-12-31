@@ -120,8 +120,24 @@ pub(crate) fn decode_job(
     call_encoding: Option<OutputEncoding>,
     job_encoding: Option<OutputEncoding>,
 ) -> DecodedLines {
-    let plan = call_encoding
-        .or(job_encoding)
+    decode_lines(lines, job_plan(lines, call_encoding.or(job_encoding)))
+}
+
+/// Decodes the retained line for matching before applying the presentation limit.
+pub(crate) fn decode_job_search_line(
+    line: EncodedLine<'_>,
+    encoding: Option<OutputEncoding>,
+) -> (String, bool) {
+    if let Some(text) = line.legacy_text {
+        return (text.to_owned(), false);
+    }
+    let plan = job_plan(std::slice::from_ref(&line), encoding);
+    let decoded = decode_bytes(line.bytes, plan.kind);
+    (decoded.text, !decoded.invalid_offsets.is_empty())
+}
+
+fn job_plan(lines: &[EncodedLine<'_>], encoding: Option<OutputEncoding>) -> DecodePlan {
+    encoding
         .map(|encoding| DecodePlan {
             kind: DecodeKind::Whatwg(encoding.encoding),
             requested: true,
@@ -130,8 +146,7 @@ pub(crate) fn decode_job(
         .unwrap_or(DecodePlan {
             kind: DecodeKind::Whatwg(UTF_8),
             requested: false,
-        });
-    decode_lines(lines, plan)
+        })
 }
 
 fn automatic_run_plan(lines: &[EncodedLine<'_>]) -> DecodePlan {

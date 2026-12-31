@@ -7,6 +7,7 @@ mod host;
 mod identity;
 mod model;
 mod output_log;
+mod search;
 mod store;
 
 use crate::budget::{

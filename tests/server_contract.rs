@@ -74,9 +74,9 @@ fn gb18030_extension_is_read_and_found_without_encoding_hints() {
 }
 
 #[test]
-fn all_nine_tools_publish_explicit_three_hint_annotations() {
+fn all_tools_publish_explicit_three_hint_annotations() {
     let tools = FastCtxServer::with_options(ServerOptions::all()).tool_definitions();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
 
     for tool in &tools {
         let annotations = tool.annotations.as_ref().expect("annotations");
@@ -89,6 +89,7 @@ fn all_nine_tools_publish_explicit_three_hint_annotations() {
         "grep",
         "job_list",
         "job_output",
+        "job_search",
         "inspect_local_file",
     ] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
@@ -276,7 +277,7 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
         .filter(|tool| {
             matches!(
                 tool.name.as_ref(),
-                "job_kill" | "job_list" | "job_output" | "run" | "run_background"
+                "job_kill" | "job_list" | "job_output" | "job_search" | "run" | "run_background"
             )
         })
         .collect::<Vec<_>>();
@@ -289,6 +290,7 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
             "job_kill",
             "job_list",
             "job_output",
+            "job_search",
             "run",
             "run_background",
         ]

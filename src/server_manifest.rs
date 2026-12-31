@@ -45,7 +45,7 @@ pub struct ToolContract {
     pub hash: String,
 }
 
-const TOOL_ENTRIES: [ToolManifestEntry; 9] = [
+const TOOL_ENTRIES: [ToolManifestEntry; 10] = [
     ToolManifestEntry {
         name: "inspect_local_file",
         group: ToolGroup::File,
@@ -82,13 +82,17 @@ const TOOL_ENTRIES: [ToolManifestEntry; 9] = [
         name: "job_list",
         group: ToolGroup::Shell,
     },
+    ToolManifestEntry {
+        name: "job_search",
+        group: ToolGroup::Shell,
+    },
 ];
 
 /// Access to the single source of enumerable tool facts.
 pub struct ToolManifest;
 
 impl ToolManifest {
-    /// Returns all nine manifest entries in stable presentation order.
+    /// Returns all manifest entries in stable presentation order.
     pub const fn entries() -> &'static [ToolManifestEntry] {
         &TOOL_ENTRIES
     }
@@ -147,7 +151,7 @@ impl ToolManifest {
             }
             let expected_read_only = matches!(
                 tool.name.as_ref(),
-                "inspect_local_file" | "grep" | "glob" | "job_output" | "job_list"
+                "inspect_local_file" | "grep" | "glob" | "job_output" | "job_list" | "job_search"
             );
             if annotations.read_only_hint != Some(expected_read_only)
                 || annotations.destructive_hint != Some(false)
@@ -224,10 +228,11 @@ mod tests {
     #[test]
     fn enabled_combinations_have_the_frozen_counts_and_order() {
         assert_eq!(ToolManifest::expected_names(false).len(), 4);
-        assert_eq!(ToolManifest::expected_names(true).len(), 9);
+        assert_eq!(ToolManifest::expected_names(true).len(), 10);
         assert_eq!(ToolManifest::entries()[0].group, ToolGroup::File);
         assert_eq!(ToolManifest::entries()[3].name, "replace");
         assert_eq!(ToolManifest::entries()[8].name, "job_list");
+        assert_eq!(ToolManifest::entries()[9].name, "job_search");
     }
 
     #[test]

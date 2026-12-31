@@ -26,7 +26,7 @@ FastCtx 将常见仓库操作整理成结构化输入输出。模型提供路径
 - `grep` 搜索文件内容；
 - `glob` 查找文件；
 - `replace` 执行机械批量替换；
-- `run`、`run_background`、`job_output`、`job_kill`、`job_list` 执行 Bash 命令并管理可跨会话的持久后台任务。
+- `run`、`run_background`、`job_output`、`job_search`、`job_kill`、`job_list` 执行 Bash 命令并管理可跨会话的持久后台任务。
 
 这能极大减轻模型对工具本身的注意力负担（比如关注在处理 PowerShell 命令正确性上），提高上下文有效性，提高任务完成速度和质量。
 
@@ -84,7 +84,7 @@ max_file_size_mib = 512
 
 ## 工具
 
-FastCtx 提供九个同级 MCP 工具：
+FastCtx 提供十个同级 MCP 工具：
 
 | 工具 | 用途 |
 |---|---|
@@ -95,10 +95,11 @@ FastCtx 提供九个同级 MCP 工具：
 | `run` | 前台执行 Bash 命令 |
 | `run_background` | 启动后台 Bash 任务 |
 | `job_output` | 查询后台任务并显示最新的未见输出 |
+| `job_search` | 检索已保存的后台任务输出，返回原始日志行号 |
 | `job_kill` | 终止后台任务的整个进程树 |
 | `job_list` | 找回运行中及已留存的终态任务 |
 
-`inspect_local_file`、`grep`、`glob`、`replace` 默认发布。其余五个工具通过控制终端中的 **Bash terminal** 开关启用；启用后，它们与文件工具同属 `mcp__fastctx` 命名空间；命名空间内单个工具的拼写方式由宿主自己决定。
+`inspect_local_file`、`grep`、`glob`、`replace` 默认发布。通过控制终端中的 **Bash terminal** 开关启用 shell 工具。启用后，它们与文件工具同属 `mcp__fastctx` 命名空间，工具名称的具体拼写由宿主决定。
 
 ### `inspect_local_file`
 
@@ -298,6 +299,10 @@ stdio MCP server 拿不到用户配置的环境：宿主会清空子进程环境
 `job_output` 查询一个后台任务（也能查询此前会话启动的任务），返回 `running`、`exited` 或 `interrupted` 状态，以及调用方尚未看到的最新输出。`wait_ms`（0–240000，默认 30000）是这次查询最多可以花多久：任务结束即返回，否则等满这个窗口，中间新行不会让调用提前返回。需要立刻拍快照就传 `wait_ms=0`；只有手上没有其他事可做时才应调大它，因为这次调用会一直阻塞。当前格式的输出过长时按窗口交付——装得下的最新若干行，加上首次调用时日志开头的一段——并由一条注给出被跳过的确切行号区间和可供读取的日志路径。该日志的行号与 `after_seq` 使用的 `seq` 是同一套编号，因此在两个工具之间移动无需换算。上一版分段格式写出的记录仍可读取，也兼容旧监督进程继续追加；但它不会假装拥有直接日志坐标，旧环形窗口已经淘汰的字节也无法恢复。
 
 只有任务结束后才会出现 `Complete`；开发服务器或 watcher 可能永远不会到达该状态。当前格式后台任务的日志会保留每一行，所以响应里没展示的内容，一次 `inspect_local_file` 或 `grep` 就能取回；只有上一版格式创建的存量记录受前述兼容边界限制。
+
+### `job_search`
+
+传入 `job_id` 和区分大小写的正则表达式 `pattern`。设置 `literal: true` 可按字面量匹配。结果包含原始日志行号、命中片段，默认附带前后各 1 行。需要续查时，沿用查询参数并传入返回的 `after_seq`。检索使用当次日志快照，游标独立于 `job_output`。可通过 `encoding` 指定日志编码。
 
 ### `job_kill`
 

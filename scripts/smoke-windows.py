@@ -64,8 +64,8 @@ class Session:
         self.request("notifications/initialized", {})
         tools = self.request("tools/list", {})["tools"]
         expected = {"inspect_local_file", "glob", "grep", "replace", "run",
-                    "run_background", "job_list", "job_output", "job_kill"}
-        check(len(tools) == 9 and {t["name"] for t in tools} == expected, "tool list changed")
+                    "run_background", "job_list", "job_output", "job_kill", "job_search"}
+        check(len(tools) == 10 and {t["name"] for t in tools} == expected, "tool list changed")
         check(self.request("resources/list", {})["resources"] == [], "resources")
         check(self.request("resources/templates/list", {})["resourceTemplates"] == [], "templates")
 

@@ -5,7 +5,8 @@ use crate::budget::{GLOBAL_TOKEN_BUDGET_ENV, JOB_OUTPUT_TOKEN_BUDGET_ENV, RUN_TO
 use crate::server::FastCtxServer;
 use crate::server_support::{BudgetRetry, run_blocking};
 use crate::shell::{
-    JobKillRequest, JobListRequest, JobOutputRequest, RunBackgroundRequest, RunRequest,
+    JobKillRequest, JobListRequest, JobOutputRequest, JobSearchRequest, RunBackgroundRequest,
+    RunRequest,
 };
 use rmcp::RoleServer;
 use rmcp::handler::server::wrapper::Parameters;
@@ -99,6 +100,35 @@ impl FastCtxServer {
             move || status_shell.background_status(Some(&excluded_job)),
             BudgetRetry::Never,
             move || shell.job_output_until_cancelled(request.clone(), || context.ct.is_cancelled()),
+        )
+        .await
+    }
+
+    #[tool(
+        name = "job_search",
+        description = "Search saved output of a running or finished FastCtx job by job_id.\nReturns matching original log line numbers and short excerpts. Search starts\nat the beginning unless after_seq is supplied; use the reported after_seq\nfor the next page. Shares the job_output encoding rules and has a separate\ncursor. The search covers a snapshot of the saved log without waiting.",
+        annotations(
+            title = "Search background job log",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn job_search(
+        &self,
+        Parameters(request): Parameters<JobSearchRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let _activity = self.activity.request();
+        let shell = self.shell.clone();
+        let status_shell = self.shell.clone();
+        run_blocking(
+            Arc::clone(&self.session),
+            Arc::clone(&self.shell_permits),
+            GLOBAL_TOKEN_BUDGET_ENV,
+            move || status_shell.background_status(None),
+            BudgetRetry::Never,
+            move || shell.job_search_until_cancelled(request.clone(), || context.ct.is_cancelled()),
         )
         .await
     }

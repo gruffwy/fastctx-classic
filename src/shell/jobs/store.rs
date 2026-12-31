@@ -122,10 +122,8 @@ impl LogView {
                 let mut selected = Vec::new();
                 let mut stored_bytes = 0_usize;
                 let mut exhausted = true;
-                for line in lines
-                    .iter()
-                    .filter(|line| (first..=last).contains(&line.seq))
-                {
+                let start = lines.partition_point(|line| line.seq < first);
+                for line in lines[start..].iter().take_while(|line| line.seq <= last) {
                     let would_exceed = !selected.is_empty()
                         && stored_bytes.saturating_add(line.bytes.len()) > max_bytes;
                     if selected.len() >= max_lines || would_exceed {

@@ -29,12 +29,12 @@ const MAX_REPLACE_OPERATIONS: usize = 8;
 /// Optional tool groups published by the single `fastctx` server.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ServerOptions {
-    /// Publish the five shell tools.
+    /// Publish the shell tools.
     pub enable_shell: bool,
 }
 
 impl ServerOptions {
-    /// Enables all nine tools; intended for contract tests and doctor probes.
+    /// Enables all tools; intended for contract tests and doctor probes.
     pub const fn all() -> Self {
         Self { enable_shell: true }
     }

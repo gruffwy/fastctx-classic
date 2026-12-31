@@ -90,6 +90,30 @@ pub struct JobOutputRequest {
     pub encoding: Option<String>,
 }
 
+/// Parameters for searching a retained background job log.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobSearchRequest {
+    /// The job id returned by run_background.
+    pub job_id: String,
+    /// Case-sensitive Rust regex searched on each retained line. Maximum 4096 bytes.
+    pub pattern: String,
+    /// Treat the pattern as plain text instead of a regex. Defaults to false.
+    #[serde(default)]
+    pub literal: bool,
+    /// Start after this original log line number. Defaults to 0.
+    #[serde(default)]
+    pub after_seq: u64,
+    /// Maximum matching lines returned. Defaults to 10.
+    #[schemars(range(min = 1, max = 50))]
+    pub limit: Option<usize>,
+    /// Lines of context on each side of a match. Defaults to 1.
+    #[schemars(range(min = 0, max = 3))]
+    pub context: Option<usize>,
+    /// Source encoding override, as for job_output (e.g. "gbk").
+    pub encoding: Option<String>,
+}
+
 /// Parameters for terminating a background job tree.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -269,6 +293,15 @@ impl FastShell {
             encoding,
             cancelled,
         )
+    }
+
+    /// Searches saved output independently of the job_output cursor.
+    pub(crate) fn job_search_until_cancelled(
+        &self,
+        request: JobSearchRequest,
+        cancelled: impl Fn() -> bool,
+    ) -> ToolResponse {
+        self.jobs.search(&request, cancelled)
     }
 
     /// Terminates a job's whole process tree, or reports its prior exit.

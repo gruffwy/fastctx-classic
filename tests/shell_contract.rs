@@ -9,6 +9,92 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 #[test]
+fn job_search_finds_omitted_output_and_pages_across_sessions() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = shell_session(temp.path(), None);
+    let started = session.call(
+        "run_background",
+        serde_json::json!({
+            "command": "for ((i=1; i<=12000; i++)); do case $i in 6000|6001) printf 'failure [%s]\\n' \"$i\";; *) printf 'build step %s with routine output\\n' \"$i\";; esac; done",
+            "login_shell": false
+        }),
+    );
+    let job_id = started_job_id(mcp_text(&started));
+    let ordinary_output = wait_for_complete_from(&mut session, &job_id, Some(0));
+    assert!(
+        !ordinary_output.contains("failure [6000]"),
+        "{ordinary_output}"
+    );
+    assert!(session.close().success());
+
+    let mut reopened = shell_session(temp.path(), None);
+    let first = reopened.call(
+        "job_search",
+        serde_json::json!({"job_id": job_id, "pattern": r"failure \[600[01]\]", "limit": 1}),
+    );
+    let first = mcp_text(&first);
+    assert!(first.contains("> 6000: failure [6000]"), "{first}");
+    assert!(first.contains("  5999: build step 5999"), "{first}");
+    assert!(first.contains("Continue with after_seq=6000."), "{first}");
+
+    let rest = reopened.call(
+        "job_search",
+        serde_json::json!({"job_id": job_id, "pattern": "failure [6001]", "literal": true, "after_seq": 6000, "context": 0}),
+    );
+    let rest = mcp_text(&rest);
+    assert!(rest.contains("> 6001: failure [6001]"), "{rest}");
+    assert!(
+        rest.contains("searched through line 12000 of 12000"),
+        "{rest}"
+    );
+    assert!(
+        rest.lines().last().unwrap().starts_with("(Complete:"),
+        "{rest}"
+    );
+
+    // Implicit job_output starts at the beginning of this session even after job_search.
+    let output = reopened.call(
+        "job_output",
+        serde_json::json!({"job_id": job_id, "wait_ms": 0}),
+    );
+    assert!(mcp_text(&output).contains("build step 1 with routine output"));
+    assert!(reopened.close().success());
+}
+
+#[test]
+fn job_search_reads_running_job_with_encoding_override() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = shell_session(temp.path(), None);
+    let started = session.call(
+        "run_background",
+        serde_json::json!({
+            "command": "printf '\\261\\250\\264\\355\\n'; sleep 30",
+            "login_shell": false
+        }),
+    );
+    let job_id = started_job_id(mcp_text(&started));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let found = loop {
+        let response = session.call(
+            "job_search",
+            serde_json::json!({"job_id": job_id, "pattern": "报错", "encoding": "gbk"}),
+        );
+        assert_ne!(response["isError"], true, "{response}");
+        let text = mcp_text(&response);
+        if text.contains("> 1: 报错") {
+            break text.to_owned();
+        }
+        assert!(Instant::now() < deadline, "{text}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(found.contains("job running"), "{found}");
+    session.call("job_kill", serde_json::json!({"job_id": job_id}));
+    assert!(session.close().success());
+}
+
+#[test]
 fn background_status_tracks_only_known_jobs_and_consumes_terminal_entries_explicitly() {
     let _serial = shell_contract_guard();
     let temp = tempfile::tempdir().unwrap();
