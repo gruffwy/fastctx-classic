@@ -1,6 +1,12 @@
 # FastCtx Classic 维护与发布
 
-本仓库维护 Windows x64 版本。稳定分支为 `classic`，候选改动先在 `integration` 验证。保留上游的九个 MCP 工具和 `serve --enable-shell` 入口。此发行版由本仓库独立维护。
+本仓库维护 Windows x64 版本。稳定分支为 `classic`，候选改动先在 `integration` 验证。Classic 保留上游的九个 MCP 工具和 `serve --enable-shell` 入口，新增 `job_search`。启用 Shell 后共提供十个 MCP 工具。
+
+## 0.3.0 的改动
+
+- 新增 `job_search`，可按后台任务 ID 检索日志、查看匹配行上下文，并按原始行号继续查询。
+- `run` 支持用 `filter` 在输出截断前按正则表达式筛选行。设置 `save_output=true` 可在容量限制内保存原始输出，再用 `grep` 检索或用 `inspect_local_file` 分页读取。自动保存默认关闭。
+- 后台任务运行时默认只显示数量。任务结束后优先提示失败任务，每个任务只提示一次。将 `fastshell.detailed_background_status` 设为 `true` 可恢复详细状态。
 
 ## 0.2.10 的改动
 
@@ -25,12 +31,12 @@ Classic 保留上游共享控制中心的启动策略。更新器使用本仓库
 
 ## 本机验收
 
-在仓库根目录用 PowerShell 7 运行以下命令。需要 Git for Windows 和 Python 3。示例使用 0.2.10，下载目录应放在 `target/acceptance/candidate`。每次使用新的解压目录。
+在仓库根目录用 PowerShell 7 运行以下命令。需要 Git for Windows 和 Python 3。示例使用 0.3.0，下载目录应放在 `target/acceptance/candidate`。每次使用新的解压目录。
 
 ```powershell
 ./scripts/verify-release-assets.ps1 -ReleaseDirectory target/acceptance/candidate
 Expand-Archive -LiteralPath target/acceptance/candidate/fastctx-x86_64-pc-windows-msvc.zip -DestinationPath target/acceptance/unpacked
-python -X utf8 scripts/smoke-windows.py target/acceptance/unpacked/fastctx.exe 0.2.10 --seconds 60
+python -X utf8 scripts/smoke-windows.py target/acceptance/unpacked/fastctx.exe 0.3.0 --seconds 60
 ```
 
 验收程序在临时用户目录中启动两个先后连接的 MCP 客户端，检查工具清单、中文路径、GBK 读取与搜索、命令执行、退出码和日志完整性。测试结束时应返回 12 条心跳并确认后台命令退出码为 7。测试程序本身应以 0 退出。测试不会调用 `apply`，也不会启动外部 Agent。
