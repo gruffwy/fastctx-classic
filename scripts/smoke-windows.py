@@ -180,7 +180,14 @@ def exercise(exe, version, duration, home, idle_seconds):
         check(output.read_text(encoding="utf-8").splitlines() == [
             *(f"tick_{i}" for i in range(1, 13)), "done_classic"
         ], "on-disk job log differs")
-        print(json.dumps({"version": version, "tools": 9, "gbk": True, "job": job,
+        found = second.call("job_search", job_id=job, pattern=r"^tick_([12])$",
+                            context=0, limit=1)
+        check("> 1: tick_1" in found and "after_seq=1" in found, found)
+        found = second.call("job_search", job_id=job, pattern=r"^tick_([12])$",
+                            context=0, after_seq=1)
+        check("> 2: tick_2" in found and "> 1: tick_1" not in found, found)
+        print(json.dumps({"version": version, "tools": 10, "gbk": True, "job": job,
+                          "job_search": True,
                           "reconnected": True, "ticks": 12, "exit": 7, "seconds": duration}))
 
 
