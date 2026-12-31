@@ -2,6 +2,8 @@
 
 use crate::model::ToolResponse;
 use crate::shell::encoding::OutputEncoding;
+use crate::shell::filter::RunFilter;
+use crate::shell::jobs::run_logs::RunLogCapture;
 use crate::shell::output::{capture_foreground, format_foreground};
 use crate::shell::process::{exit_code, spawn_bash};
 use std::path::Path;
@@ -16,6 +18,8 @@ pub(crate) struct ForegroundCommand<'a> {
     pub(crate) encoding: Option<OutputEncoding>,
     pub(crate) environment: &'a crate::session::SessionEnvironment,
     pub(crate) utf8_locale: &'a str,
+    pub(super) archive: Option<RunLogCapture>,
+    pub(super) filter: Option<RunFilter>,
 }
 
 /// Runs one command while reserving enough time for MCP response serialization.
@@ -29,13 +33,25 @@ pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> 
         encoding,
         environment,
         utf8_locale,
+        mut archive,
+        mut filter,
     } = spec;
+    if let Some(log) = &mut archive
+        && let Err(error) = log.reserve_if_forced()
+    {
+        return ToolResponse::error(format!(
+            "Cannot reserve the run log. Command did not start. {error}"
+        ));
+    }
     let mut process = match spawn_bash(bash, command, cwd, login_shell, environment, utf8_locale) {
         Ok(process) => process,
         Err(error) => return ToolResponse::error(format!("Cannot start the command: {error}.")),
     };
     let reader = process.take_output();
-    let reader_thread = std::thread::spawn(move || capture_foreground(reader));
+    let reader_thread = std::thread::spawn(move || {
+        let (output, archive) = capture_foreground(reader, archive, filter.as_mut())?;
+        Ok::<_, std::io::Error>((output, archive, filter))
+    });
 
     let started = Instant::now();
     let mut timed_out = false;
@@ -92,7 +108,7 @@ pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> 
         std::thread::sleep(Duration::from_millis(10));
     };
 
-    let captured = match reader_thread.join() {
+    let (captured, archive, filter) = match reader_thread.join() {
         Ok(Ok(output)) => output,
         Ok(Err(error)) => {
             return ToolResponse::error(format!(
@@ -111,5 +127,40 @@ pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> 
         exit_code(status),
         timed_out.then_some(timeout_ms),
         encoding,
+        archive,
+        filter,
     )
+}
+
+#[test]
+fn cancelling_after_output_discards_the_private_capture() {
+    use crate::control::paths::ControlPaths;
+    use crate::session::SessionEnvironment;
+    use crate::shell::bash::BashLocator;
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = ControlPaths::for_home(temp.path());
+    let environment = SessionEnvironment::capture().unwrap();
+    let locator = BashLocator::default();
+    let bash = locator.resolve(&environment).unwrap();
+    let marker = temp.path().join("ready");
+    let response = run(
+        ForegroundCommand {
+            bash: &bash,
+            command: "printf '%080000d\\n' 0; printf y > ready; sleep 20",
+            cwd: temp.path(),
+            timeout_ms: 10_000,
+            login_shell: false,
+            encoding: None,
+            environment: &environment,
+            utf8_locale: locator.utf8_locale(&environment, &bash),
+            archive: Some(RunLogCapture::new(&paths, true)),
+            filter: Some(RunFilter::new("x", None).unwrap()),
+        },
+        || marker.exists(),
+    );
+    assert!(marker.is_file());
+    assert!(response.is_error && format!("{response:?}").contains("cancelled"));
+    let logs = paths.fastctx_dir.join("run-logs");
+    assert!(std::fs::read_dir(logs).unwrap().next().is_none());
 }

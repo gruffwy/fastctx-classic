@@ -286,30 +286,45 @@ impl StreamNormalizer {
     }
 
     /// Consumes an arbitrary byte chunk without decoding or corrupting split code units.
-    pub(crate) fn push(&mut self, bytes: &[u8], output: &mut Vec<NormalizedLine>) {
+    pub(crate) fn push(
+        &mut self,
+        bytes: &[u8],
+        output: &mut Vec<NormalizedLine>,
+        forward: impl FnMut(NormalizedEvent),
+    ) {
         let mut events = Vec::new();
         self.core.push(bytes, &mut events);
-        self.consume(events, output);
+        self.consume(events, output, forward);
     }
 
     /// Flushes a final unterminated line and any pending isolated carriage return.
-    pub(crate) fn finish(mut self, output: &mut Vec<NormalizedLine>) {
+    pub(crate) fn finish(
+        mut self,
+        output: &mut Vec<NormalizedLine>,
+        forward: impl FnMut(NormalizedEvent),
+    ) {
         let mut events = Vec::new();
         self.core.finish(&mut events);
-        self.consume(events, output);
+        self.consume(events, output, forward);
     }
 
-    fn consume(&mut self, events: Vec<NormalizedEvent>, output: &mut Vec<NormalizedLine>) {
+    fn consume(
+        &mut self,
+        events: Vec<NormalizedEvent>,
+        output: &mut Vec<NormalizedLine>,
+        mut forward: impl FnMut(NormalizedEvent),
+    ) {
         for event in events {
-            match event {
-                NormalizedEvent::Start(encoding) => self.stream_encoding = encoding,
-                NormalizedEvent::Bytes(bytes) => self.line.push(&bytes),
+            match &event {
+                NormalizedEvent::Start(encoding) => self.stream_encoding = *encoding,
+                NormalizedEvent::Bytes(bytes) => self.line.push(bytes),
                 NormalizedEvent::LineEnd { terminated } => {
                     output.push(
-                        std::mem::take(&mut self.line).finish(terminated, self.stream_encoding),
+                        std::mem::take(&mut self.line).finish(*terminated, self.stream_encoding),
                     );
                 }
             }
+            forward(event);
         }
     }
 }

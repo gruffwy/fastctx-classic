@@ -552,6 +552,12 @@ pub struct FeatureToggle {
 pub struct FastShellSettings {
     /// Whether the next Apply should publish the shell tools.
     pub enabled: bool,
+    /// Retain foreground output only when it cannot be fully displayed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto_save_output: bool,
+    /// Repeat per-job status and elapsed time on every successful text response.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub detailed_background_status: bool,
     /// Maximum total size of the persistent job registry before terminal records are reaped.
     #[serde(deserialize_with = "deserialize_job_storage_limit")]
     pub job_storage_limit_mib: u64,
@@ -567,6 +573,8 @@ impl Default for FastShellSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            auto_save_output: false,
+            detailed_background_status: false,
             job_storage_limit_mib: DEFAULT_JOB_STORAGE_LIMIT_MIB,
             max_running_jobs: DEFAULT_MAX_RUNNING_JOBS,
             job_list_limit: DEFAULT_JOB_LIST_LIMIT,

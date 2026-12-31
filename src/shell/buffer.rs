@@ -99,6 +99,14 @@ impl LineRing {
     pub(crate) fn all(&self) -> Vec<BufferedLine> {
         self.lines.iter().cloned().collect()
     }
+
+    pub(super) fn tail(&self, count: usize) -> Vec<BufferedLine> {
+        self.lines
+            .iter()
+            .skip(self.lines.len().saturating_sub(count))
+            .cloned()
+            .collect()
+    }
 }
 
 impl Default for LineRing {

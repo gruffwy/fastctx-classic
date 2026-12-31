@@ -123,6 +123,22 @@ pub(crate) fn decode_job(
     decode_lines(lines, job_plan(lines, call_encoding.or(job_encoding)))
 }
 
+/// Streaming filters cannot wait for the full foreground ring to detect the encoding.
+pub(super) fn decode_filter_line(
+    line: EncodedLine<'_>,
+    encoding: Option<OutputEncoding>,
+) -> (String, bool) {
+    if encoding.is_none() && line.stream_encoding.is_none() {
+        if let Ok(text) = std::str::from_utf8(line.bytes) {
+            return (text.to_owned(), false);
+        }
+        let plan = automatic_run_plan(std::slice::from_ref(&line));
+        let decoded = decode_bytes(line.bytes, plan.kind);
+        return (decoded.text, !decoded.invalid_offsets.is_empty());
+    }
+    decode_job_search_line(line, encoding)
+}
+
 /// Decodes the retained line for matching before applying the presentation limit.
 pub(crate) fn decode_job_search_line(
     line: EncodedLine<'_>,

@@ -9,6 +9,214 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 #[test]
+fn foreground_auto_save_is_opt_in_and_the_log_is_readable_by_file_tools() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let logs = temp.path().join(".fastctx/run-logs");
+    let command = "for ((i=1; i<=2000; i++)); do if ((i==1000)); then printf 'failure [42]\\n'; else printf 'ordinary line %s\\n' \"$i\"; fi; done; exit 7";
+    let args = serde_json::json!({"command":command, "login_shell":false});
+    configure_shell(temp.path(), "");
+    let mut legacy = shell_session(temp.path(), Some("300"));
+    let plain = legacy.call("run", args.clone());
+    assert!(mcp_text(&plain).contains("Partial:"));
+    assert!(!logs.exists());
+    assert!(legacy.close().success());
+
+    configure_shell(temp.path(), "auto_save_output = true");
+    let mut session = shell_session(temp.path(), Some("300"));
+    let short = session.call(
+        "run",
+        serde_json::json!({"command":"printf plain", "login_shell":false}),
+    );
+    assert_eq!(mcp_text(&short), "plain\n\n(Complete: exited 0; 1 line.)");
+    let off = session.call(
+        "run",
+        serde_json::json!({"command":command, "login_shell":false, "save_output":false}),
+    );
+    assert_eq!(mcp_text(&off), mcp_text(&plain));
+    assert!(!logs.exists());
+
+    let saved = session.call("run", args);
+    let text = mcp_text(&saved);
+    assert!(
+        text.contains("exited 7") && !text.contains("failure [42]"),
+        "{text}"
+    );
+    assert!(fastctx::budget::estimate_tokens(text) <= 300);
+    let path = run_log(text);
+    let hits = session.call("grep", serde_json::json!({"path":path, "pattern":"failure", "output_mode":"content", "line_numbers":true, "context":1}));
+    for expected in [
+        "ordinary line 999",
+        "1000:failure [42]",
+        "ordinary line 1001",
+    ] {
+        assert!(mcp_text(&hits).contains(expected), "{hits}");
+    }
+    let page = session.call(
+        "inspect_local_file",
+        serde_json::json!({"file_path":path, "offset":1000, "limit":1}),
+    );
+    assert!(mcp_text(&page).contains("1000\tfailure [42]"), "{page}");
+    let selected = session.call("run", serde_json::json!({"command":"printf 'hidden\\nERROR\\n'", "filter":"ERROR", "login_shell":false}));
+    assert_eq!(
+        std::fs::read_to_string(run_log(mcp_text(&selected))).unwrap(),
+        "hidden\nERROR\n"
+    );
+    let long = session.call(
+        "run",
+        serde_json::json!({"command":"printf '%03000d' 0", "login_shell":false}),
+    );
+    assert_eq!(
+        std::fs::metadata(run_log(mcp_text(&long))).unwrap().len(),
+        3000
+    );
+    assert!(session.close().success());
+}
+
+fn run_log(text: &str) -> &str {
+    text.lines()
+        .find_map(|line| line.strip_prefix("Log file: "))
+        .unwrap_or_else(|| panic!("{text}"))
+}
+
+fn configure_shell(root: &Path, preference: &str) {
+    std::fs::create_dir_all(root.join(".fastctx")).unwrap();
+    std::fs::write(
+        root.join(".fastctx/config.toml"),
+        format!("schema_version = 1\n[fastshell]\nenabled = true\n{preference}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn run_filter_scans_beyond_the_ring_and_line_100000_without_changing_the_log() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = shell_session(temp.path(), Some("300"));
+    let result = session.call_with_timeout("run", serde_json::json!({
+        "command": "printf 'ERROR early\\n'; printf '%090d\\n' {1..100000}; printf '\\033[31mERROR late\\033[0m\\r\\n' >&2; exit 7",
+        "filter":"^ERROR (early|late)$", "login_shell":false, "save_output":true
+    }), Duration::from_secs(60));
+    let text = mcp_text(&result);
+    assert!(
+        text.contains("> 1: ERROR early\n> 100002: ERROR late"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Complete: exited 7; 2 matching lines out of 100002"),
+        "{text}"
+    );
+    assert!(fastctx::budget::estimate_tokens(text) <= 300);
+    let raw = std::fs::read_to_string(run_log(text)).unwrap();
+    assert_eq!(raw.lines().count(), 100002);
+    assert_eq!(raw.lines().last(), Some("ERROR late"));
+    assert!(session.close().success());
+}
+
+#[test]
+fn run_filter_validates_before_spawn_and_bounds_misses_and_hits() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = shell_session(temp.path(), Some("300"));
+    for filter in [String::new(), "[".into(), "x".repeat(4097)] {
+        let response = session.call(
+            "run",
+            serde_json::json!({"command":"touch ran", "filter":filter, "login_shell":false}),
+        );
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(!temp.path().join("ran").exists());
+    }
+    let miss = session.call("run", serde_json::json!({"command":"printf 'a\\nb\\nc\\nd\\ncrash\\n'; exit 9", "filter":"ERROR", "login_shell":false}));
+    let text = mcp_text(&miss);
+    assert!(
+        text.contains("exited 9; 0 matching lines")
+            && text.contains("5: crash")
+            && !text.contains("1: a"),
+        "{text}"
+    );
+    let many = session.call("run", serde_json::json!({"command":"printf 'FAIL %d\\n' {1..200}", "filter":"FAIL", "login_shell":false}));
+    let text = mcp_text(&many);
+    assert!(
+        text.contains("Partial: exited 0; 200 matching lines") && text.contains("Showing first"),
+        "{text}"
+    );
+    assert!(fastctx::budget::estimate_tokens(text) <= 300);
+    let overlong = session.call(
+        "run",
+        serde_json::json!({"command":"printf '%070000d\\n' 0", "filter":"0$", "login_shell":false}),
+    );
+    let text = mcp_text(&overlong);
+    assert!(
+        text.contains("Partial:") && text.contains("Skipped 1 line over 64 KiB"),
+        "{text}"
+    );
+    for encoding in ["gbk", "gb18030"] {
+        let gbk = session.call("run", serde_json::json!({"command":"printf '\\261\\250\\264\\355\\n'", "filter":"报错", "encoding":encoding, "login_shell":false}));
+        assert!(mcp_text(&gbk).contains("> 1: 报错"), "{gbk}");
+    }
+    assert!(!temp.path().join(".fastctx/run-logs").exists());
+    assert!(session.close().success());
+}
+
+#[test]
+fn log_storage_failure_is_explicit_and_never_repeats_a_command() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    configure_shell(temp.path(), "auto_save_output = true");
+    let blocked = temp.path().join(".fastctx/run-logs");
+    std::fs::write(&blocked, "untouched").unwrap();
+    let mut session = shell_session(temp.path(), None);
+    let command = "printf x >> ran; printf '%070000d' 0; exit 23";
+    let forced = session.call(
+        "run",
+        serde_json::json!({"command":command, "save_output":true, "login_shell":false}),
+    );
+    assert_eq!(forced["result"]["isError"], true, "{forced}");
+    assert!(!temp.path().join("ran").exists());
+    let automatic = session.call(
+        "run",
+        serde_json::json!({"command":command, "login_shell":false}),
+    );
+    let text = mcp_text(&automatic);
+    assert!(
+        text.contains("Cannot save the run log") && text.contains("exited 23"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("ran")).unwrap(),
+        "x"
+    );
+    assert_eq!(std::fs::read_to_string(blocked).unwrap(), "untouched");
+    assert!(session.close().success());
+}
+
+#[test]
+fn timeout_retains_opted_in_foreground_output() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = shell_session(temp.path(), None);
+    let output = session.call(
+        "run",
+        serde_json::json!({
+            "command": "printf 'before timeout\\n'; sleep 10",
+            "timeout_ms": 1500, "save_output": true, "login_shell": false
+        }),
+    );
+    let text = mcp_text(&output);
+    assert!(
+        text.contains("timed out") && text.contains("Log file: "),
+        "{text}"
+    );
+    assert!(!text.contains("No persistent output"), "{text}");
+    let raw_path = run_log(text);
+    assert_eq!(
+        std::fs::read_to_string(raw_path).unwrap(),
+        "before timeout\n"
+    );
+    assert!(session.close().success());
+}
+
+#[test]
 fn job_search_finds_omitted_output_and_pages_across_sessions() {
     let _serial = shell_contract_guard();
     let temp = tempfile::tempdir().unwrap();
@@ -95,9 +303,64 @@ fn job_search_reads_running_job_with_encoding_override() {
 }
 
 #[test]
-fn background_status_tracks_only_known_jobs_and_consumes_terminal_entries_explicitly() {
+fn compact_status_reports_finished_jobs_once_and_keeps_failures_after_errors() {
     let _serial = shell_contract_guard();
     let temp = tempfile::tempdir().unwrap();
+    let mut session = shell_session(temp.path(), None);
+    let mut ids = Vec::new();
+    for code in [0, 7] {
+        let started = session.call("run_background", serde_json::json!({
+            "command": format!("for i in {{1..300}}; do if test -f release; then exit {code}; fi; sleep 0.1; done; exit 99"),
+            "login_shell":false
+        }));
+        ids.push(started_job_id(mcp_text(&started)));
+    }
+    let args = serde_json::json!({"command":"printf ok", "login_shell":false});
+    let running = session.call("run", args.clone());
+    assert!(
+        mcp_text(&running).contains("(Background: 2 running.)"),
+        "{running}"
+    );
+    assert!(!mcp_text(&running).contains(&ids[0]));
+    std::fs::write(temp.path().join("release"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for id in &ids {
+        while !temp
+            .path()
+            .join(".fastctx/jobs")
+            .join(id)
+            .join("exit.json")
+            .exists()
+        {
+            assert!(Instant::now() < deadline, "job {id} did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let error = session.call("run", serde_json::json!({"command":" "}));
+    assert_eq!(error["result"]["isError"], true, "{error}");
+    let first = session.call("run", args.clone());
+    assert!(
+        mcp_text(&first).contains(&format!(
+            "(Background: {} exited 7, {} exited 0.)",
+            ids[1], ids[0]
+        )),
+        "{first}"
+    );
+    let next = session.call("run", args);
+    assert!(!mcp_text(&next).contains("(Background:"), "{next}");
+    let listed = session.call("job_list", serde_json::json!({"status":"finished"}));
+    assert!(
+        ids.iter().all(|id| mcp_text(&listed).contains(id)),
+        "{listed}"
+    );
+    assert!(session.close().success());
+}
+
+#[test]
+fn detailed_background_status_tracks_only_known_jobs_and_consumes_terminal_entries_explicitly() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    configure_shell(temp.path(), "detailed_background_status = true");
     let probe = temp.path().join("probe.txt");
     std::fs::write(&probe, "probe\n").unwrap();
     let read_arguments = serde_json::json!({"file_path": normalized(&probe)});

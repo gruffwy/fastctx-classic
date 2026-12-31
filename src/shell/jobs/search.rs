@@ -179,7 +179,7 @@ fn match_excerpt(
     Ok(rendered.join("\n"))
 }
 
-fn excerpt(line: &str, anchor: usize) -> String {
+pub(in crate::shell) fn excerpt(line: &str, anchor: usize) -> String {
     let start = line[..anchor]
         .char_indices()
         .rev()

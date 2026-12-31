@@ -1,7 +1,7 @@
 // Modified for FastCtx Classic. See UPSTREAM.md for changes and credits.
 //! Shared MCP server plumbing for bounded blocking work and content conversion.
 
-use crate::background_status::{BackgroundDecorator, BackgroundStatus};
+use crate::background_status::{BackgroundDecorator, BackgroundReceipt, BackgroundStatus};
 use crate::budget::{
     ErrorBudgetAdapter, ResponseBudgetCeiling, error_budget_hint, estimate_tokens,
 };
@@ -58,10 +58,15 @@ impl BurstFormatter {
         }
     }
 
-    fn rendered(mut self, response: ToolResponse) -> PendingBurstResponse {
+    fn rendered(
+        mut self,
+        response: ToolResponse,
+        receipt: Option<BackgroundReceipt>,
+    ) -> PendingBurstResponse {
         self.ceiling.take();
         PendingBurstResponse {
             response,
+            receipt,
             claim: self.claim.take(),
             budget_variable: self.budget_variable,
         }
@@ -70,6 +75,7 @@ impl BurstFormatter {
 
 struct PendingBurstResponse {
     response: ToolResponse,
+    receipt: Option<BackgroundReceipt>,
     claim: Option<BurstClaim>,
     budget_variable: &'static str,
 }
@@ -77,6 +83,7 @@ struct PendingBurstResponse {
 impl PendingBurstResponse {
     fn replace(mut self, response: ToolResponse) -> Self {
         self.response = response;
+        self.receipt = None;
         self
     }
 
@@ -85,6 +92,7 @@ impl PendingBurstResponse {
         if self.claim.as_ref().is_some_and(|claim| claim.exhausted())
             && is_budget_starvation(&self.response)
         {
+            self.receipt = None;
             self.response = guarded_burst_stub(
                 self.budget_variable,
                 allowance.unwrap_or_default(),
@@ -93,6 +101,7 @@ impl PendingBurstResponse {
         }
         let mut actual_tokens = response_accounted_tokens(&self.response);
         if allowance.is_some_and(|allowance| actual_tokens > allowance) {
+            self.receipt = None;
             self.response = guarded_burst_stub(
                 self.budget_variable,
                 allowance.unwrap_or_default(),
@@ -102,6 +111,9 @@ impl PendingBurstResponse {
         }
         if let Some(claim) = self.claim.take() {
             claim.complete(actual_tokens);
+        }
+        if let Some(acknowledge) = self.receipt {
+            acknowledge();
         }
         self.response
     }
@@ -243,7 +255,7 @@ fn finish_early_response(
     let response = session.activate(|| {
         let formatter = BurstFormatter::new(ticket, budget_variable);
         let adapter = ErrorBudgetAdapter::new(error_budget_hint(budget_variable), budget_variable);
-        formatter.rendered(adapter.adapt(response)).deliver()
+        formatter.rendered(adapter.adapt(response), None).deliver()
     });
     into_mcp_result(response)
 }
@@ -333,15 +345,15 @@ pub(crate) async fn run_blocking(
             await_test_tool_barrier();
             let burst = BurstFormatter::new(burst_ticket, budget_variable);
             let decorator = BackgroundDecorator::new(status(), budget_variable);
-            let response = loop {
+            let (response, receipt) = loop {
                 let response = operation();
                 if retry == BudgetRetry::Safe && decorator.retry_after_budget_starvation(&response)
                 {
                     continue;
                 }
-                break decorator.finish(response);
+                break decorator.finish_pending(response);
             };
-            burst.rendered(response).deliver()
+            burst.rendered(response, receipt).deliver()
         })
     })
     .await
@@ -500,23 +512,23 @@ async fn run_blocking_cancellable_with_context(
             let error_adapter =
                 ErrorBudgetAdapter::new(error_budget_hint(budget_variable), budget_variable);
             let decorator = BackgroundDecorator::new(status(), budget_variable);
-            let response = loop {
+            let (response, receipt) = loop {
                 if let Err(error) = operation_context.check() {
-                    break error_adapter.adapt(error.into_response());
+                    break (error_adapter.adapt(error.into_response()), None);
                 }
                 let response = match operation(operation_context.clone(), Arc::clone(&executor)) {
                     Ok(response) => response,
-                    Err(error) => break error_adapter.adapt(error.into_response()),
+                    Err(error) => break (error_adapter.adapt(error.into_response()), None),
                 };
                 if let Err(error) = operation_context.check() {
-                    break error_adapter.adapt(error.into_response());
+                    break (error_adapter.adapt(error.into_response()), None);
                 }
                 if decorator.retry_after_budget_starvation(&response) {
                     continue;
                 }
-                break decorator.finish(response);
+                break decorator.finish_pending(response);
             };
-            burst.rendered(response)
+            burst.rendered(response, receipt)
         })
     })
     .await;

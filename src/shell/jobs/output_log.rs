@@ -82,8 +82,8 @@ impl OutputLogWriter {
         }
         let log_path = directory.join(OUTPUT_LOG_FILE);
         let index_path = directory.join(OUTPUT_INDEX_FILE);
-        let log = create_private_file(&log_path, "output log")?;
-        let mut index = create_private_file(&index_path, "output index")?;
+        let log = create_private_file(&log_path, "background output log")?;
+        let mut index = create_private_file(&index_path, "background output index")?;
         if let Err(error) = index.write_all(INDEX_HEADER).and_then(|()| index.flush()) {
             let _ = std::fs::remove_file(&log_path);
             let _ = std::fs::remove_file(&index_path);
@@ -795,7 +795,7 @@ fn damaged_index(index_path: &Path, log_path: &Path) -> String {
     )
 }
 
-fn create_private_file(path: &Path, label: &str) -> Result<File, String> {
+pub(super) fn create_private_file(path: &Path, label: &str) -> Result<File, String> {
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -803,12 +803,9 @@ fn create_private_file(path: &Path, label: &str) -> Result<File, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path).map_err(|error| {
-        format!(
-            "cannot create background {label} {}: {error}",
-            display_path(path)
-        )
-    })
+    options
+        .open(path)
+        .map_err(|error| format!("cannot create {label} {}: {error}", display_path(path)))
 }
 
 pub(super) const fn stream_bom(encoding: StreamEncoding) -> &'static [u8] {

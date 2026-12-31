@@ -9,6 +9,8 @@ use crate::model::ToolResponse;
 use crate::shell::apply_patch_hint;
 use crate::shell::buffer::{BufferedLine, LineRing};
 use crate::shell::encoding::{EncodedLine, OutputEncoding, decode_run, run_garble_note};
+use crate::shell::filter::{FAILURE_TAIL, RunFilter};
+use crate::shell::jobs::run_logs::RunLogCapture;
 use crate::shell::normalize::StreamNormalizer;
 use std::io::Read;
 
@@ -33,31 +35,53 @@ impl CapturedOutput {
 }
 
 /// Reads and normalizes the merged process pipe through EOF without controlling process life.
-pub(crate) fn capture_foreground(mut reader: impl Read) -> std::io::Result<CapturedOutput> {
+pub(super) fn capture_foreground(
+    mut reader: impl Read,
+    mut archive: Option<RunLogCapture>,
+    mut filter: Option<&mut RunFilter>,
+) -> std::io::Result<(CapturedOutput, Option<RunLogCapture>)> {
     let mut normalizer = StreamNormalizer::new();
-    let mut output = CapturedOutput::default();
+    let mut output = if filter.is_some() {
+        // Filtering only needs a small unfiltered tail for failures.
+        CapturedOutput {
+            ring: LineRing::with_limit((FAILURE_TAIL + 1) * 64 * 1024),
+        }
+    } else {
+        CapturedOutput::default()
+    };
+    let mut record = |line| {
+        if let Some(filter) = &mut filter {
+            filter.observe(output.ring.total_lines() + 1, &line);
+        }
+        output.ring.push(line);
+    };
     let mut buffer = [0_u8; 16 * 1024];
+    let mut forward = |event| {
+        if let Some(archive) = &mut archive {
+            archive.append(event);
+        }
+    };
     loop {
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         let mut lines = Vec::new();
-        normalizer.push(&buffer[..read], &mut lines);
-        for line in lines {
-            output.ring.push(line);
-        }
+        normalizer.push(&buffer[..read], &mut lines, &mut forward);
+        lines.into_iter().for_each(&mut record);
     }
     let mut lines = Vec::new();
-    normalizer.finish(&mut lines);
-    for line in lines {
-        output.ring.push(line);
-    }
-    Ok(output)
+    normalizer.finish(&mut lines, forward);
+    lines.into_iter().for_each(record);
+    Ok((output, archive))
 }
 
 /// Rejects an unusably small run budget before a command can cause side effects.
-pub(crate) fn validate_run_budget(timeout_ms: u64) -> Result<TokenBudget, String> {
+pub(super) fn validate_run_budget(
+    timeout_ms: u64,
+    archive: Option<&RunLogCapture>,
+) -> Result<TokenBudget, String> {
+    let note = archive.map(RunLogCapture::budget_note);
     let maximum = u64::MAX;
     let drop_note = dropped_note(maximum).expect("a positive count always creates a note");
     let ring_loss_terminal = window_terminal(i32::MIN, Some(timeout_ms), 0, 0, maximum);
@@ -85,7 +109,14 @@ pub(crate) fn validate_run_budget(timeout_ms: u64) -> Result<TokenBudget, String
     ];
     let required = candidates
         .iter()
-        .map(|candidate| estimate_tokens(candidate))
+        .map(|candidate| {
+            estimate_tokens(&compose_response_with_tail(
+                None,
+                &[],
+                note.as_deref(),
+                candidate,
+            ))
+        })
         .max()
         .unwrap_or(0);
     let budget = tool_token_budget_for_required(RUN_TOKEN_BUDGET_ENV, required)?;
@@ -128,51 +159,64 @@ pub(crate) fn terminal_response(terminal: String, budget: TokenBudget) -> ToolRe
     }
 }
 
-/// Formats a normal or timed-out foreground result without writing any shell artifacts.
-pub(crate) fn format_foreground(
+/// Formats a normal or timed-out foreground result.
+pub(super) fn format_foreground(
     output: &CapturedOutput,
     command: &str,
     exit_code: i32,
     timeout_ms: Option<u64>,
     encoding: Option<OutputEncoding>,
+    archive: Option<RunLogCapture>,
+    filter: Option<RunFilter>,
 ) -> ToolResponse {
     let budget = match run_token_budget() {
         Ok(budget) => budget,
         Err(error) => return ToolResponse::error(error),
     };
-    format_foreground_with_budget(output, command, exit_code, timeout_ms, encoding, budget)
-}
-
-fn format_foreground_with_budget(
-    output: &CapturedOutput,
-    command: &str,
-    exit_code: i32,
-    timeout_ms: Option<u64>,
-    encoding: Option<OutputEncoding>,
-    budget: TokenBudget,
-) -> ToolResponse {
-    let retained = output.retained_lines();
-    let encoded = retained
-        .iter()
-        .map(|line| EncodedLine {
-            bytes: &line.bytes,
-            total_bytes: line.total_bytes,
-            stream_encoding: line.stream_encoding,
-            legacy_text: None,
-            known_truncated: line.raw_truncated,
-        })
-        .collect::<Vec<_>>();
-    let decoded = decode_run(&encoded, encoding);
-    let lines = decoded.lines;
     let total = output.total_lines();
+    let hint = apply_patch_hint::misuse_note(command, exit_code, timeout_ms);
+    if let Some(filter) = filter {
+        let tail = if filter.needs_tail(exit_code, timeout_ms) {
+            let retained = output.ring.tail(FAILURE_TAIL);
+            decode_run(&encoded_lines(&retained), encoding).lines
+        } else {
+            Vec::new()
+        };
+        let render =
+            |notes: Option<&str>| filter.render(total, exit_code, timeout_ms, &tail, notes, budget);
+        if archive.as_ref().is_some_and(|log| !log.forced) && !filter.needs_log(total) {
+            let (response, complete) = render(hint.as_deref());
+            if complete {
+                return response;
+            }
+        }
+        let (_, note) = finish_archive(archive);
+        return render(join_notes(hint.as_deref(), note.as_deref()).as_deref()).0;
+    }
+    let retained = output.retained_lines();
+    let decoded = decode_run(&encoded_lines(&retained), encoding);
+    let lines = decoded.lines;
     let dropped = output.dropped_lines();
-    let trailing = join_notes(
-        decoded.transcoding_note.as_deref(),
-        apply_patch_hint::misuse_note(command, exit_code, timeout_ms).as_deref(),
-    );
+    let notices = join_notes(decoded.transcoding_note.as_deref(), hint.as_deref());
+    if archive.as_ref().is_some_and(|log| !log.forced)
+        && dropped == 0
+        && !decoded.had_truncation
+        && decoded.invalid_sequences == 0
+    {
+        let terminal = full_terminal(exit_code, timeout_ms, total, false);
+        let full = compose_response_with_tail(None, &lines, notices.as_deref(), &terminal);
+        if estimate_tokens(&full) <= budget.value {
+            return ToolResponse::text(full);
+        }
+    }
+    let (saved, archive_note) = finish_archive(archive);
+    let trailing = join_notes(notices.as_deref(), archive_note.as_deref());
 
     if dropped == 0 {
-        let terminal = full_terminal(exit_code, timeout_ms, total, decoded.had_truncation);
+        let mut terminal = full_terminal(exit_code, timeout_ms, total, decoded.had_truncation);
+        if saved {
+            terminal = terminal.replace(TIMEOUT_NEXT_STEPS, SAVED_TIMEOUT_NEXT_STEPS);
+        }
         let leading = run_garble_note(decoded.invalid_sequences);
         let response =
             compose_response_with_tail(leading.as_deref(), &lines, trailing.as_deref(), &terminal);
@@ -189,6 +233,7 @@ fn format_foreground_with_budget(
         dropped,
         exit_code,
         timeout_ms,
+        saved,
     };
     match largest_head_tail_that_fits(&window, budget.value) {
         Some(response) => ToolResponse::text(response),
@@ -196,7 +241,36 @@ fn format_foreground_with_budget(
     }
 }
 
+fn encoded_lines(retained: &[BufferedLine]) -> Vec<EncodedLine<'_>> {
+    retained
+        .iter()
+        .map(|line| EncodedLine {
+            bytes: &line.bytes,
+            total_bytes: line.total_bytes,
+            stream_encoding: line.stream_encoding,
+            legacy_text: None,
+            known_truncated: line.raw_truncated,
+        })
+        .collect()
+}
+
+fn finish_archive(archive: Option<RunLogCapture>) -> (bool, Option<String>) {
+    match archive.map(RunLogCapture::finish) {
+        None => (false, None),
+        Some(Ok(note)) => (true, Some(note)),
+        Some(Err(error)) => (
+            false,
+            Some(format!(
+                "Cannot save the run log. {}",
+                error.chars().take(100).collect::<String>()
+            )),
+        ),
+    }
+}
+
 const TIMEOUT_NEXT_STEPS: &str = "Execution ended; this run cannot resume. No persistent output or job_id is available; omitted output cannot be retrieved with job_output or pagination. For a new invocation, consider a larger timeout_ms, run_background, or redirecting output to a file.";
+const SAVED_TIMEOUT_NEXT_STEPS: &str =
+    "Execution ended. See the saved run log for the captured output.";
 
 fn full_terminal(
     exit_code: i32,
@@ -254,6 +328,7 @@ struct ForegroundWindow<'a> {
     dropped: u64,
     exit_code: i32,
     timeout_ms: Option<u64>,
+    saved: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -334,20 +409,30 @@ fn window_candidate(window: &ForegroundWindow<'_>, bounds: WindowBounds) -> Stri
         .copied()
         .fold(0_u64, u64::saturating_add);
     let garble_note = run_garble_note(invalid);
-    let drop_note = dropped_note(window.dropped);
+    let drop_note = if window.saved && window.dropped > 0 {
+        Some(format!(
+            "(Note: {} earlier lines were dropped from the response buffer. See the saved run log.)",
+            window.dropped
+        ))
+    } else {
+        dropped_note(window.dropped)
+    };
     let leading = match (drop_note.as_deref(), garble_note.as_deref()) {
         (Some(drop_note), Some(garble_note)) => Some(format!("{drop_note}\n\n{garble_note}")),
         (Some(drop_note), None) => Some(drop_note.to_string()),
         (None, Some(garble_note)) => Some(garble_note.to_string()),
         (None, None) => None,
     };
-    let terminal = window_terminal(
+    let mut terminal = window_terminal(
         window.exit_code,
         window.timeout_ms,
         first,
         last,
         window.total,
     );
+    if window.saved {
+        terminal = terminal.replace(TIMEOUT_NEXT_STEPS, SAVED_TIMEOUT_NEXT_STEPS);
+    }
     compose_response_with_tail(leading.as_deref(), &body, window.trailing_notes, &terminal)
 }
 

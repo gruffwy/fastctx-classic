@@ -123,7 +123,7 @@ fn runtime_component(component: &str) -> PathBuf {
     }
 }
 
-pub(super) fn verify_directory(path: &Path, label: &str) -> Result<(), String> {
+pub(crate) fn verify_directory(path: &Path, label: &str) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         format!(
             "Cannot inspect the {label} directory {}: {error}",

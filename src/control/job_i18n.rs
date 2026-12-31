@@ -5,6 +5,10 @@ use super::i18n::Language;
 /// Complete Jobs-screen and job-limit string set for one language.
 #[derive(Debug)]
 pub(crate) struct JobMessages {
+    pub(crate) auto_save_label: &'static str,
+    pub(crate) auto_save_note: &'static str,
+    pub(crate) detailed_status_label: &'static str,
+    pub(crate) detailed_status_note: &'static str,
     pub(crate) menu: &'static str,
     pub(crate) title: &'static str,
     pub(crate) loading: &'static str,
@@ -68,6 +72,7 @@ pub(crate) const fn messages(language: Language) -> &'static JobMessages {
 
 macro_rules! job_messages {
     (
+        $auto_save_label:expr, $auto_save_note:expr, $detailed_status_label:expr, $detailed_status_note:expr,
         $menu:expr, $title:expr, $loading:expr, $empty:expr, $empty_note:expr,
         $error_title:expr, $error_note:expr, $permission_title:expr,
         $running_count:expr, $output_title:expr,
@@ -81,6 +86,10 @@ macro_rules! job_messages {
         $footer_horizontal:expr, $footer_scroll:expr, $footer_follow:expr
     ) => {
         JobMessages {
+            auto_save_label: $auto_save_label,
+            auto_save_note: $auto_save_note,
+            detailed_status_label: $detailed_status_label,
+            detailed_status_note: $detailed_status_note,
             menu: $menu,
             title: $title,
             loading: $loading,
@@ -122,6 +131,10 @@ macro_rules! job_messages {
 }
 
 const EN: JobMessages = job_messages!(
+    "Auto-save run output",
+    "Keep a private log when run omits output. Output may contain secrets. Reconnect after saving.",
+    "Detailed job status",
+    "Repeat job IDs, states and elapsed times on each result. Reconnect after saving.",
     "Jobs",
     "Background jobs",
     "Loading background jobs…",
@@ -161,6 +174,10 @@ const EN: JobMessages = job_messages!(
 );
 
 const ZH_CN: JobMessages = job_messages!(
+    "自动保存前台输出",
+    "run 无法完整展示输出时，保留本地日志。日志可能含有敏感信息。保存设置后重新连接生效。",
+    "详细后台状态",
+    "每次返回结果时列出任务 ID、状态和运行时长。保存设置后重新连接生效。",
     "任务",
     "后台任务",
     "正在加载后台任务…",
@@ -200,6 +217,10 @@ const ZH_CN: JobMessages = job_messages!(
 );
 
 const ZH_TW: JobMessages = job_messages!(
+    "自動儲存前景輸出",
+    "run 無法完整顯示輸出時，保留本機記錄。記錄可能含有敏感資訊。儲存後重新連線生效。",
+    "詳細背景狀態",
+    "每次回傳結果時列出工作 ID、狀態和執行時間。儲存後重新連線生效。",
     "工作",
     "背景工作",
     "正在載入背景工作…",
@@ -239,6 +260,10 @@ const ZH_TW: JobMessages = job_messages!(
 );
 
 const JA: JobMessages = job_messages!(
+    "run の出力を自動保存",
+    "run の出力が省略された場合にローカルログを保存します。機密情報を含む可能性があります。保存後に再接続してください。",
+    "ジョブ状態の詳細",
+    "各結果にジョブ ID、状態、経過時間を表示します。保存後に再接続してください。",
     "ジョブ",
     "バックグラウンドジョブ",
     "バックグラウンドジョブを読み込み中…",
@@ -278,6 +303,10 @@ const JA: JobMessages = job_messages!(
 );
 
 const KO: JobMessages = job_messages!(
+    "run 출력 자동 저장",
+    "run 출력이 생략되면 로컬 로그를 보관합니다. 민감한 정보가 포함될 수 있습니다. 저장 후 다시 연결하세요.",
+    "작업 상태 상세 표시",
+    "각 결과에 작업 ID, 상태, 경과 시간을 표시합니다. 저장 후 다시 연결하세요.",
     "작업",
     "백그라운드 작업",
     "백그라운드 작업을 불러오는 중…",
@@ -317,6 +346,10 @@ const KO: JobMessages = job_messages!(
 );
 
 const ES: JobMessages = job_messages!(
+    "Guardar salida de run",
+    "Conserva un registro local si run omite texto. Puede incluir datos sensibles. Vuelve a conectarte al guardar.",
+    "Estado detallado",
+    "Incluye el ID, estado y tiempo de cada tarea en cada resultado. Vuelve a conectarte al guardar.",
     "Trabajos",
     "Trabajos en segundo plano",
     "Cargando trabajos en segundo plano…",
@@ -356,6 +389,10 @@ const ES: JobMessages = job_messages!(
 );
 
 const FR: JobMessages = job_messages!(
+    "Sauvegarde auto de run",
+    "Conserve un journal local si run omet du texte. Il peut contenir des données sensibles. Reconnectez-vous après enregistrement.",
+    "État détaillé des tâches",
+    "Affiche les identifiants, les états et les durées à chaque résultat. Reconnectez-vous après enregistrement.",
     "Tâches",
     "Tâches en arrière-plan",
     "Chargement des tâches en arrière-plan…",
@@ -395,6 +432,10 @@ const FR: JobMessages = job_messages!(
 );
 
 const DE: JobMessages = job_messages!(
+    "run automatisch sichern",
+    "Bei gekürzter Ausgabe von run ein lokales Protokoll behalten. Kann sensible Daten enthalten. Nach dem Speichern neu verbinden.",
+    "Jobdetails anzeigen",
+    "Bei jedem Ergebnis Job-ID, Status und Laufzeit anzeigen. Nach dem Speichern neu verbinden.",
     "Jobs",
     "Hintergrundjobs",
     "Hintergrundjobs werden geladen…",
@@ -434,6 +475,10 @@ const DE: JobMessages = job_messages!(
 );
 
 const PT_BR: JobMessages = job_messages!(
+    "Salvar saída de run",
+    "Mantém um log local se run omitir texto. Pode conter dados sensíveis. Reconecte após salvar.",
+    "Status detalhado",
+    "Exibe ID, estado e duração de cada tarefa em cada resultado. Reconecte após salvar.",
     "Tarefas",
     "Tarefas em segundo plano",
     "Carregando tarefas em segundo plano…",
@@ -473,6 +518,10 @@ const PT_BR: JobMessages = job_messages!(
 );
 
 const RU: JobMessages = job_messages!(
+    "Автосохранение run",
+    "Сохраняет локальный журнал при неполном выводе run. Возможны конфиденциальные данные. После сохранения подключитесь заново.",
+    "Подробности задач",
+    "Показывает ID, статус и время работы задач в каждом ответе. После сохранения подключитесь заново.",
     "Задания",
     "Фоновые задания",
     "Загрузка фоновых заданий…",
@@ -512,6 +561,10 @@ const RU: JobMessages = job_messages!(
 );
 
 const IT: JobMessages = job_messages!(
+    "Salvataggio di run",
+    "Conserva un log locale se run omette del testo. Può contenere dati sensibili. Riconnettiti dopo il salvataggio.",
+    "Stato dettagliato",
+    "Mostra ID, stato e durata di ogni attività in ogni risultato. Riconnettiti dopo il salvataggio.",
     "Job",
     "Job in background",
     "Caricamento dei job in background…",
@@ -551,6 +604,10 @@ const IT: JobMessages = job_messages!(
 );
 
 const TR: JobMessages = job_messages!(
+    "run çıktısını kaydet",
+    "run çıktısı eksik gösterilirse yerel günlük tutulur. Hassas bilgi içerebilir. Kaydettikten sonra yeniden bağlanın.",
+    "Ayrıntılı iş durumu",
+    "Her sonuçta iş kimliği, durum ve geçen süreyi gösterir. Kaydettikten sonra yeniden bağlanın.",
     "İşler",
     "Arka plan işleri",
     "Arka plan işleri yükleniyor…",
@@ -590,6 +647,10 @@ const TR: JobMessages = job_messages!(
 );
 
 const PL: JobMessages = job_messages!(
+    "Autozapis wyniku run",
+    "Zapisuje lokalny dziennik, gdy run pomija tekst. Może zawierać dane poufne. Po zapisie połącz się ponownie.",
+    "Szczegóły zadań",
+    "Pokazuje ID, stan i czas zadań w każdym wyniku. Po zapisie połącz się ponownie.",
     "Zadania",
     "Zadania w tle",
     "Wczytywanie zadań w tle…",
@@ -629,6 +690,10 @@ const PL: JobMessages = job_messages!(
 );
 
 const NL: JobMessages = job_messages!(
+    "Uitvoer run bewaren",
+    "Bewaar een lokaal log als run uitvoer weglaat. Dit kan gevoelige gegevens bevatten. Maak na opslaan opnieuw verbinding.",
+    "Taakdetails",
+    "Toon bij elk resultaat taak-ID, status en looptijd. Maak na opslaan opnieuw verbinding.",
     "Taken",
     "Achtergrondtaken",
     "Achtergrondtaken laden…",
@@ -668,6 +733,10 @@ const NL: JobMessages = job_messages!(
 );
 
 const VI: JobMessages = job_messages!(
+    "Tự lưu đầu ra run",
+    "Giữ nhật ký cục bộ nếu run bỏ bớt đầu ra. Có thể chứa dữ liệu nhạy cảm. Kết nối lại sau khi lưu.",
+    "Trạng thái chi tiết",
+    "Hiển thị ID, trạng thái và thời gian chạy của tác vụ trong mỗi kết quả. Kết nối lại sau khi lưu.",
     "Tác vụ",
     "Tác vụ nền",
     "Đang tải tác vụ nền…",
@@ -707,6 +776,10 @@ const VI: JobMessages = job_messages!(
 );
 
 const ID: JobMessages = job_messages!(
+    "Simpan keluaran run",
+    "Simpan log lokal bila sebagian keluaran run tidak ditampilkan. Dapat berisi data sensitif. Hubungkan ulang setelah menyimpan.",
+    "Detail status tugas",
+    "Tampilkan ID, status, dan durasi tugas pada setiap hasil. Hubungkan ulang setelah menyimpan.",
     "Pekerjaan",
     "Pekerjaan latar belakang",
     "Memuat pekerjaan latar belakang…",
@@ -746,6 +819,10 @@ const ID: JobMessages = job_messages!(
 );
 
 const UK: JobMessages = job_messages!(
+    "Автозбереження run",
+    "Зберігає локальний журнал, коли run пропускає частину виводу. Може містити конфіденційні дані. Після збереження підключіться знову.",
+    "Деталі завдань",
+    "Показує ID, стан і тривалість завдань у кожному результаті. Після збереження підключіться знову.",
     "Завдання",
     "Фонові завдання",
     "Завантаження фонових завдань…",

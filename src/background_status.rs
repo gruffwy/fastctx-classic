@@ -2,6 +2,7 @@
 
 use crate::budget::{ResponseReservation, ResponseReservationOutcome, estimate_tokens};
 use crate::{ToolContent, ToolResponse};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 /// Lifecycle displayed for one job known to the current MCP session.
@@ -23,13 +24,52 @@ pub(crate) struct BackgroundEntry {
 }
 
 /// Fully rendered full and summary forms for one response instant.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub(crate) struct BackgroundStatus {
     full_line: String,
     summary_line: String,
+    acknowledge: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
 
 impl BackgroundStatus {
+    /// Compact mode gives the first terminal job priority even at the summary tier.
+    pub(crate) fn compact(
+        finished: &[BackgroundEntry],
+        running: usize,
+        remaining: usize,
+        acknowledge: impl Fn(bool) + Send + Sync + 'static,
+    ) -> Option<Self> {
+        if finished.is_empty() && running == 0 {
+            return None;
+        }
+        let mut parts: Vec<_> = finished
+            .iter()
+            .map(|entry| match entry.state {
+                BackgroundState::Exited(code) => format!("{} exited {code}", entry.job_id),
+                BackgroundState::Killed => format!("{} killed", entry.job_id),
+                BackgroundState::Interrupted => format!("{} interrupted", entry.job_id),
+                BackgroundState::Running => unreachable!("only terminal jobs are selected"),
+            })
+            .collect();
+        let first = parts.first().cloned();
+        if remaining > 0 {
+            parts.push(format!("{remaining} more finished"));
+        }
+        if running > 0 {
+            parts.push(format!("{running} running"));
+        }
+        let full_line = format!("(Background: {}.)", parts.join(", "));
+        let summary_line = first.map_or_else(
+            || full_line.clone(),
+            |first| format!("(Background: {first}.)"),
+        );
+        Some(Self {
+            full_line,
+            summary_line,
+            acknowledge: Some(Arc::new(acknowledge)),
+        })
+    }
+
     pub(crate) fn render(mut entries: Vec<BackgroundEntry>, now: SystemTime) -> Option<Self> {
         if entries.is_empty() {
             return None;
@@ -61,6 +101,7 @@ impl BackgroundStatus {
         Some(Self {
             full_line: format!("(Background: {rendered}.)"),
             summary_line: format!("(Background: {running_count} {running_noun} running.)"),
+            acknowledge: None,
         })
     }
 }
@@ -79,14 +120,22 @@ fn format_elapsed(elapsed: Duration) -> String {
 /// Reservation plus final response insertion for one tool call.
 pub(crate) struct BackgroundDecorator {
     reservation: Option<ResponseReservation>,
+    acknowledge: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
+
+pub(crate) type BackgroundReceipt = Box<dyn FnOnce() + Send>;
 
 impl BackgroundDecorator {
     pub(crate) fn new(status: Option<BackgroundStatus>, budget_variable: &'static str) -> Self {
+        let mut acknowledge = None;
         let reservation = status.and_then(|status| {
+            acknowledge = status.acknowledge;
             ResponseReservation::install(budget_variable, status.full_line, status.summary_line)
         });
-        Self { reservation }
+        Self {
+            reservation,
+            acknowledge,
+        }
     }
 
     #[cfg(test)]
@@ -98,6 +147,7 @@ impl BackgroundDecorator {
                 status.full_line,
                 status.summary_line,
             )),
+            acknowledge: status.acknowledge,
         }
     }
 
@@ -108,12 +158,25 @@ impl BackgroundDecorator {
             .is_some_and(|reservation| is_budget_starvation(response) && reservation.downgrade())
     }
 
-    pub(crate) fn finish(self, response: ToolResponse) -> ToolResponse {
+    #[cfg(test)]
+    fn finish(self, response: ToolResponse) -> ToolResponse {
+        self.finish_pending(response).0
+    }
+
+    pub(crate) fn finish_pending(
+        self,
+        response: ToolResponse,
+    ) -> (ToolResponse, Option<BackgroundReceipt>) {
         let Some(reservation) = self.reservation else {
-            return response;
+            return (response, None);
         };
         let outcome = reservation.finish();
-        decorate_response(response, outcome)
+        let (response, summary) = decorate_response(response, outcome);
+        let receipt = self
+            .acknowledge
+            .zip(summary)
+            .map(|(ack, summary)| Box::new(move || ack(summary)) as BackgroundReceipt);
+        (response, receipt)
     }
 }
 
@@ -124,19 +187,22 @@ fn is_budget_starvation(response: &ToolResponse) -> bool {
         })
 }
 
-fn decorate_response(response: ToolResponse, outcome: ResponseReservationOutcome) -> ToolResponse {
+fn decorate_response(
+    response: ToolResponse,
+    outcome: ResponseReservationOutcome,
+) -> (ToolResponse, Option<bool>) {
     if response.is_error {
-        return response;
+        return (response, None);
     }
     let Some(mut line) = outcome.line else {
-        return response;
+        return (response, None);
     };
     let Some(index) = response
         .content
         .iter()
         .rposition(|content| matches!(content, ToolContent::Text(_)))
     else {
-        return response;
+        return (response, None);
     };
 
     loop {
@@ -154,14 +220,14 @@ fn decorate_response(response: ToolResponse, outcome: ResponseReservationOutcome
             })
             .fold(0_usize, usize::saturating_add);
         if tokens <= outcome.configured_budget {
-            return candidate;
+            return (candidate, Some(line == outcome.summary_line));
         }
         // The reservation counts separators conservatively, so this is only a final guard
         // against multi-block totals or tokenizer boundary effects. User content wins.
         if line != outcome.summary_line {
             line.clone_from(&outcome.summary_line);
         } else {
-            return response;
+            return (response, None);
         }
     }
 }
@@ -248,6 +314,7 @@ mod tests {
         BackgroundStatus {
             full_line: "(Background: j-alpha running 12s, j-beta exited 7.)".to_string(),
             summary_line: "(Background: 1 job running.)".to_string(),
+            acknowledge: None,
         }
     }
 

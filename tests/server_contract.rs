@@ -304,9 +304,9 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
             "(Git Bash on Windows; system bash elsewhere) and return merged stdout+stderr\n",
             "with the exit code. Write POSIX bash — never PowerShell. There is no TTY or\n",
             "stdin; use flags like -y or --no-edit. A non-zero exit code is a normal\n",
-            "result, not an error. Oversized output is truncated; for the full output,\n",
-            "redirect it to a file (command > file 2>&1) and page that file with\n",
-            "inspect_local_file.\n",
+            "result, not an error. Use filter for numbered matching lines. Set save_output=true\n",
+            "for a private log (up to 32 MiB) and use its path with grep or\n",
+            "inspect_local_file to recover omitted output.\n",
             "Default timeout 120000 ms, ceiling 240000 — start anything that may outlast\n",
             "it with run_background. If output looks garbled (U+FFFD), pass encoding\n",
             "(e.g. \"gbk\"). The last line states Complete or Partial."
@@ -322,7 +322,9 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
         run.input_schema["properties"]["login_shell"]["default"],
         true
     );
-    assert!(run.input_schema["properties"].get("encoding").is_some());
+    for field in ["encoding", "save_output", "filter"] {
+        assert!(run.input_schema["properties"].get(field).is_some());
+    }
     let background = shell
         .iter()
         .find(|tool| tool.name == "run_background")
@@ -335,13 +337,10 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
             "run's four-minute maximum. Jobs survive server and Codex restarts; their\n",
             "output and exit code stay retrievable by job_id. Check on it with\n",
             "job_output; stop with job_kill; rediscover past jobs with job_list. There\n",
-            "is no timeout: a job runs until it exits or is killed. Everything it\n",
-            "prints is kept in a plain log file whose path is returned here;\n",
-            "inspect_local_file or grep that path for anything job_output does not show. While your jobs\n",
-            "run, every FastCtx result carries a one-line background status naming\n",
-            "each job and how long it has run, just above the closing Complete or\n",
-            "Partial line. It is a readout, not a notification: it refreshes only when\n",
-            "you call a tool, so keep working — nothing reaches you if you stop."
+            "is no timeout: a job runs until it exits or is killed. Use grep or\n",
+            "inspect_local_file on the returned log path for omitted output.\n",
+            "Tool results can show running counts and new completions. Use job_list\n",
+            "for details. Status refreshes only when you call a tool."
         ))
     );
     assert_eq!(
@@ -376,8 +375,7 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
             "only when you have nothing else to do. If output looks garbled (U+FFFD),\n",
             "call again with encoding set to the source encoding (e.g. \"gbk\").\n",
             "Complete appears only once the job ends; servers and watchers never reach\n",
-            "it. Take what you need and keep working — the background status on your\n",
-            "next result carries this job's state."
+            "it. Use job_search to find lines by pattern without moving this cursor."
         ))
     );
     // A running job is always Partial, and a dev server or watch never reaches a terminal
@@ -482,7 +480,7 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
         !job_notes.to_ascii_lowercase().contains("notification"),
         "only the run_background description may use notification, and only in its explicit negation"
     );
-    assert!(descriptions.contains("It is a readout, not a notification"));
+    assert!(descriptions.contains("Status refreshes only when you call a tool."));
     assert_eq!(
         replace.input_schema["required"],
         serde_json::json!(["pattern", "replacement", "path"])

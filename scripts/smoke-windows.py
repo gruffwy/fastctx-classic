@@ -152,6 +152,15 @@ def exercise(exe, version, duration, home, idle_seconds):
             check("Complete" in read, read)
         echo = first.call("run", command="printf 'classic-ok\\n'", login_shell=False)
         check("classic-ok" in echo, echo)
+        filtered = first.call("run", command="printf 'before\\nERROR 42\\nafter\\n'; exit 7",
+                              filter="ERROR", save_output=True, login_shell=False)
+        check("> 2: ERROR 42" in filtered and "exited 7" in filtered and "before" not in filtered, filtered)
+        saved = re.search(r"^Log file: (.+)$", filtered, re.MULTILINE)
+        check(saved, filtered)
+        found = first.call("grep", path=saved[1], pattern="^before$", output_mode="content")
+        check("before" in found, found)
+        read = first.call("inspect_local_file", file_path=saved[1], offset=3, limit=1)
+        check("3\tafter" in read, read)
         command = (
             "pwsh.exe -NoLogo -NoProfile -NonInteractive -Command '"
             f"1..12 | ForEach-Object {{ Write-Output tick_$_; Start-Sleep -Milliseconds {duration * 1000 // 12} }}; "

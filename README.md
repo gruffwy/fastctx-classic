@@ -264,7 +264,9 @@ Each file is checked again before commit. Writes use atomic replacement in the s
 
 ```json
 {
-  "command": "cargo test --quiet 2>&1 | tail -n 40",
+  "command": "cargo test --quiet",
+  "filter": "FAILED|panicked|error|test result:",
+  "save_output": true,
   "timeout_ms": 180000
 }
 ```
@@ -273,7 +275,15 @@ Commands run in a non-interactive environment. Installation, confirmation, and e
 
 On Windows, every FastCtx-owned non-interactive child process is created without allocating a console window, including Bash discovery, foreground/background Bash, detached supervisors, and doctor probes. There is no hidden-window parameter to remember. A command that explicitly launches a GUI or a new terminal still has that visible effect.
 
-Output uses bounded memory. When output exceeds the response capacity, the final status line reports the truncated range and gives a path to the complete result: redirect the command output to a file, then page through it with `inspect_local_file`.
+Use `filter` to match normalized output lines with a Rust regex (1–4096 bytes). FastCtx scans the stream before the response buffer drops lines. It returns up to 50 numbered matches within the token budget and counts matches through the end of the stream. `Complete` refers to the filtered result. Lines over 64 KiB are skipped and flagged as `Partial`. On failure or timeout with no hits, the last three lines help diagnose the problem. Detection is per line when filtering. Set `encoding` for known non-UTF-8 output.
+
+| `save_output` | Foreground log |
+|---|---|
+| Omitted | Off by default. Enable **Auto-save run output** under FastShell in the TUI or set `fastshell.auto_save_output = true` and reconnect. Auto-save retains a log when the response omits, truncates or cannot decode output. |
+| `true` | Save even a short result. |
+| `false` | Keep output in memory only, even when auto-save is enabled. |
+
+Pass the returned `Log file` path to `grep` or read it by original line number with `inspect_local_file`. The unfiltered log preserves the source encoding after ANSI and line-ending normalization. It may contain sensitive data. With saving enabled, captures over 64 KiB can use a private temporary file. Each saved log retains at most the first 32 MiB and reports any loss. On each save, FastCtx removes logs aged seven days or more and evicts the oldest logs to keep at most 128 files and 128 MiB under `~/.fastctx/run-logs/`. The background job quota is separate.
 
 #### Command environment
 
@@ -298,7 +308,7 @@ Each job is owned by a detached supervisor rather than by the MCP server. It kee
 
 Output and exit status are stored under `~/.fastctx/jobs/`, so another FastCtx session can resume the same job by id. For jobs started by the current format, output is appended to a plain log file whose path is returned when the job starts, so `inspect_local_file` and `grep` work on the retained prefix directly. At supervisor startup, each job freezes a hard ceiling for the combined log and line index from the current `fastshell.job_storage_limit_mib` setting. If output reaches that ceiling, FastCtx keeps draining the child process so the command can finish, stops persisting further bytes, and records an explicit truncation notice without changing the command's exit code.
 
-While one MCP session has jobs that it started or queried, every successful text result from that session carries a one-line background readout with each job's current state and elapsed time. The readout refreshes only when another tool is called; it is not a notification and nothing is pushed while the caller is idle. A finished entry remains visible until that session handles it with `job_output` or `job_kill`.
+By default, successful text responses show the number of running jobs tracked by this session and report up to three new completions once, prioritizing failed, killed or interrupted jobs. Status refreshes on tool calls only. Use `job_list` for details and `job_output` for a specific job. Enable **Detailed job status** in the TUI or set `fastshell.detailed_background_status = true` and reconnect to repeat per-job status and elapsed time until the session handles a finished job with `job_output` or `job_kill`.
 
 ### `job_output`
 

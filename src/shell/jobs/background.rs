@@ -5,15 +5,16 @@ use super::store;
 use crate::background_status::{BackgroundEntry, BackgroundState, BackgroundStatus};
 use crate::control::paths::ControlPaths;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct TrackedJob {
     started_at: SystemTime,
     started_sort_key: u64,
+    pending: Weak<()>,
 }
 
 /// Jobs explicitly known to one MCP session; clones share that session state.
@@ -32,12 +33,17 @@ impl BackgroundTracker {
             .or_insert(TrackedJob {
                 started_at: now,
                 started_sort_key,
+                pending: Weak::new(),
             });
     }
 
     pub(super) fn track_record(&self, record: &JobRecord, now: SystemTime) {
         let tracked = tracked_start(record, now);
-        self.jobs.lock().unwrap().insert(record.id.clone(), tracked);
+        self.jobs
+            .lock()
+            .unwrap()
+            .entry(record.id.clone())
+            .or_insert(tracked);
     }
 
     pub(super) fn remove(&self, job_id: &str) {
@@ -57,17 +63,7 @@ impl BackgroundTracker {
         paths: &ControlPaths,
         exclude: Option<&str>,
         now: SystemTime,
-    ) -> Option<BackgroundStatus> {
-        self.snapshot_with_probe(exclude, now, |job_id| {
-            store::find_record(&paths.jobs_dir, job_id)
-        })
-    }
-
-    fn snapshot_with_probe(
-        &self,
-        exclude: Option<&str>,
-        now: SystemTime,
-        mut probe: impl FnMut(&str) -> Result<Option<JobRecord>, String>,
+        detailed: bool,
     ) -> Option<BackgroundStatus> {
         let tracked = self
             .jobs
@@ -75,7 +71,7 @@ impl BackgroundTracker {
             .unwrap()
             .iter()
             .filter(|(job_id, _)| exclude != Some(job_id.as_str()))
-            .map(|(job_id, tracked)| (job_id.clone(), *tracked))
+            .map(|(job_id, tracked)| (job_id.clone(), tracked.started_at))
             .collect::<Vec<_>>();
         if tracked.is_empty() {
             return None;
@@ -84,10 +80,9 @@ impl BackgroundTracker {
         let mut entries = Vec::with_capacity(tracked.len());
         let mut missing = Vec::new();
         for (job_id, fallback) in tracked {
-            match probe(&job_id) {
+            match store::find_record(&paths.jobs_dir, &job_id) {
                 Ok(Some(record)) => {
-                    let start = tracked_start(&record, fallback.started_at);
-                    self.jobs.lock().unwrap().insert(job_id.clone(), start);
+                    let start = tracked_start(&record, fallback);
                     let state = match &record.status {
                         JobStatus::Running => BackgroundState::Running,
                         JobStatus::Exited(exit) if exit.was_killed() => BackgroundState::Killed,
@@ -111,7 +106,56 @@ impl BackgroundTracker {
                 jobs.remove(&job_id);
             }
         }
-        BackgroundStatus::render(entries, now)
+        if detailed {
+            BackgroundStatus::render(entries, now)
+        } else {
+            self.compact(entries)
+        }
+    }
+
+    fn compact(&self, mut entries: Vec<BackgroundEntry>) -> Option<BackgroundStatus> {
+        let total = entries.len();
+        entries.retain(|entry| entry.state != BackgroundState::Running);
+        let running = total - entries.len();
+        entries.sort_by(|a, b| {
+            (
+                a.state == BackgroundState::Exited(0),
+                a.started_sort_key,
+                &a.job_id,
+            )
+                .cmp(&(
+                    b.state == BackgroundState::Exited(0),
+                    b.started_sort_key,
+                    &b.job_id,
+                ))
+        });
+        // A dropped reply releases its reservations without consuming any notification.
+        let ticket = Arc::new(());
+        let mut jobs = self.jobs.lock().unwrap();
+        entries.retain(|entry| {
+            jobs.get(&entry.job_id)
+                .is_some_and(|job| job.pending.upgrade().is_none())
+        });
+        let remaining = entries.len().saturating_sub(3);
+        entries.truncate(3);
+        let mut ids = Vec::new();
+        for entry in &entries {
+            jobs.get_mut(&entry.job_id).unwrap().pending = Arc::downgrade(&ticket);
+            ids.push(entry.job_id.clone());
+        }
+        drop(jobs);
+        let tracker = self.clone();
+        BackgroundStatus::compact(&entries, running, remaining, move |summary| {
+            let mut jobs = tracker.jobs.lock().unwrap();
+            for id in ids.iter().take(if summary { 1 } else { ids.len() }) {
+                if jobs
+                    .get(id)
+                    .is_some_and(|job| job.pending.ptr_eq(&Arc::downgrade(&ticket)))
+                {
+                    jobs.remove(id);
+                }
+            }
+        })
     }
 }
 
@@ -127,6 +171,7 @@ fn tracked_start(record: &JobRecord, fallback: SystemTime) -> TrackedJob {
         return TrackedJob {
             started_at: fallback,
             started_sort_key: system_time_nanos(fallback),
+            pending: Weak::new(),
         };
     };
     TrackedJob {
@@ -134,6 +179,7 @@ fn tracked_start(record: &JobRecord, fallback: SystemTime) -> TrackedJob {
             .checked_add(Duration::from_nanos(started_sort_key))
             .unwrap_or(fallback),
         started_sort_key,
+        pending: Weak::new(),
     }
 }
 
@@ -143,4 +189,57 @@ fn system_time_nanos(value: SystemTime) -> u64 {
         .ok()
         .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ToolResponse;
+    use crate::background_status::BackgroundDecorator;
+    use crate::budget::GLOBAL_TOKEN_BUDGET_ENV;
+
+    #[test]
+    fn concurrent_replies_reserve_only_visible_completions_and_retry_dropped_ones() {
+        let tracker = BackgroundTracker::default();
+        let now = SystemTime::now();
+        let states = [
+            BackgroundState::Exited(0),
+            BackgroundState::Interrupted,
+            BackgroundState::Killed,
+            BackgroundState::Exited(3),
+        ];
+        let entries = states
+            .into_iter()
+            .enumerate()
+            .map(|(index, state)| {
+                let job_id = format!("j-{index}");
+                tracker.track_id(&job_id, now);
+                BackgroundEntry {
+                    job_id,
+                    started_at: now,
+                    started_sort_key: index as u64,
+                    state,
+                }
+            })
+            .collect::<Vec<_>>();
+        let pending = || {
+            BackgroundDecorator::new(tracker.compact(entries.clone()), GLOBAL_TOKEN_BUDGET_ENV)
+                .finish_pending(ToolResponse::text("message"))
+        };
+        let (first, dropped) = pending();
+        let text = format!("{first:?}");
+        assert!(
+            text.contains("j-1 interrupted, j-2 killed, j-3 exited 3, 1 more finished"),
+            "{text}"
+        );
+        let (second, receipt) = pending();
+        assert!(format!("{second:?}").contains("j-0 exited 0"));
+        receipt.unwrap()();
+        assert!(tracker.compact(entries.clone()).is_none());
+        drop(dropped);
+        let (retry, receipt) = pending();
+        assert!(format!("{retry:?}").contains("j-1 interrupted, j-2 killed, j-3 exited 3."));
+        receipt.unwrap()();
+        assert!(!tracker.has_candidates(None));
+    }
 }

@@ -258,7 +258,9 @@ V:/repo/src/edit/locks.rs
 
 ```json
 {
-  "command": "cargo test --quiet 2>&1 | tail -n 40",
+  "command": "cargo test --quiet",
+  "filter": "FAILED|panicked|error|test result:",
+  "save_output": true,
   "timeout_ms": 180000
 }
 ```
@@ -267,7 +269,19 @@ V:/repo/src/edit/locks.rs
 
 在 Windows 上，FastCtx 自己创建的所有非交互子进程都默认以无控制台窗口方式启动，包括 Bash 探测、前后台 Bash、分离监督进程和 doctor 探针；用户无需记住任何隐藏窗口参数。若命令本身显式启动 GUI 或新的终端窗口，该可见效果仍会按命令意图发生。
 
-输出使用有界内存缓冲。响应容量不足时，终态会说明截断范围，并给出完整输出的处理方式：将命令输出重定向到文件，再用 `inspect_local_file` 分页查看。
+可用 `filter` 指定 Rust 正则表达式（1 至 4096 字节）。FastCtx 在输出进入内存缓冲区前逐行匹配，统计全部命中行，并在令牌预算内返回前 50 条以内的命中片段和原始行号。过滤仅影响返回内容，保留原始退出码。过滤时按行检测编码，已知源编码时建议传入 `encoding`。
+
+过滤结果中的 `Complete` 表示匹配结果已完整展示。超过 64 KiB 的单行会跳过，结果标记为 `Partial` 并注明跳过的行数。如果命令失败或超时且没有命中，结果会尽量附上末尾 3 行，方便排查。
+
+| `save_output` | 前台日志保存方式 |
+|---|---|
+| 省略 | 默认关闭。在 TUI 的 FastShell 设置中开启“自动保存前台输出”，或设置 `fastshell.auto_save_output = true`，重新连接后生效。开启后，只有输出被省略、截断或无法完整解码时才保留日志。 |
+| `true` | 强制保存，短输出也保留。 |
+| `false` | 仅在内存中处理输出，本次调用禁用自动保存。 |
+
+将结果中 `Log file` 后的路径传给 `grep` 即可搜索日志，也可用 `inspect_local_file` 按原始行号读取。日志保留过滤前的输出和源编码，去除 ANSI 控制序列并统一换行符。日志可能含有敏感信息。
+
+开启保存时，超过 64 KiB 的输出可能使用私有临时文件。单次最多保留前 32 MiB，超限时会明确提示。每次保存时，FastCtx 清理 `~/.fastctx/run-logs/` 下存放满 7 天的日志，再按从旧到新的顺序回收，最多保留 128 份、合计 128 MiB。后台任务单独计算容量。
 
 #### 命令环境
 
@@ -290,9 +304,11 @@ stdio MCP server 拿不到用户配置的环境：宿主会清空子进程环境
 
 每个任务由独立监督进程管理，不归 MCP server 所有。server 退出、ChatGPT / Codex 重启或切换会话时，任务仍会继续运行，直到命令自然结束或被 `job_kill` 终止。后台任务不提供超时参数。
 
-输出与退出状态保存在 `~/.fastctx/jobs/`，因此新的 FastCtx server 可以凭同一 job id 继续读取。对于按当前格式启动的任务，打印的一切都会追加进那里的一个纯文本日志文件——不做轮转、不丢弃——任务启动时会返回它的路径，`inspect_local_file` 与 `grep` 可以直接作用于它。
+输出与退出状态保存在 `~/.fastctx/jobs/`，新会话可以凭同一任务 ID 继续读取。任务启动时会返回纯文本日志路径，供 `inspect_local_file` 和 `grep` 回查。单个任务的日志和行索引合计达到启动时的 `fastshell.job_storage_limit_mib` 上限后，FastCtx 继续读取进程输出，停止追加日志并提示截断，保留命令的实际退出码。
 
-只要一个 FastCtx server 仍在追踪它启动或查询过的任务，该 server 的每个成功文本结果都会附带一行后台读数，列出各任务当前状态与已运行时间。读数只会在下一次工具调用时刷新；它不是通知，调用方停下来时不会收到任何推送。终态条目会一直保留，直到该 server 用 `job_output` 或 `job_kill` 处理对应任务。
+默认情况下，成功的文本响应只显示本会话跟踪的运行中任务数量，每次最多提醒 3 个新结束的任务，优先显示失败、被终止或中断的任务。每个结束状态只提醒一次。状态在调用工具时刷新，空闲时没有推送。可用 `job_list` 查看任务清单，用 `job_output` 跟踪单个任务。
+
+如需每次查看任务 ID、状态和运行时长，在 TUI 中开启“详细后台状态”，或设置 `fastshell.detailed_background_status = true` 后重新连接。详细模式会持续显示已结束的任务，直到本会话用 `job_output` 或 `job_kill` 处理该任务。
 
 ### `job_output`
 

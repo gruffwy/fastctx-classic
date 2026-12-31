@@ -7,8 +7,11 @@ mod host;
 mod identity;
 mod model;
 mod output_log;
+pub(super) mod run_logs;
 mod search;
 mod store;
+
+pub(super) use search::excerpt;
 
 use crate::budget::{
     GLOBAL_TOKEN_BUDGET_ENV, JOB_OUTPUT_TOKEN_BUDGET_ENV, TokenBudget, estimate_tokens,
@@ -508,12 +511,13 @@ impl JobManager {
         &self,
         exclude: Option<&str>,
         now: SystemTime,
+        detailed: bool,
     ) -> Option<crate::background_status::BackgroundStatus> {
         if !self.background.has_candidates(exclude) {
             return None;
         }
         let paths = self.paths().ok()?;
-        self.background.snapshot(paths, exclude, now)
+        self.background.snapshot(paths, exclude, now, detailed)
     }
 }
 

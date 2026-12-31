@@ -39,6 +39,8 @@ pub(crate) enum ConfigItemId {
     JobStorageLimit,
     MaxRunningJobs,
     JobListLimit,
+    AutoSaveOutput,
+    DetailedBackgroundStatus,
     SearchCpuLimit,
     UpdateAutoCheck,
     UpdateSource,
@@ -111,10 +113,12 @@ const OUTPUT_CHILDREN: [ConfigItemId; 5] = [
     ConfigItemId::JobOutputBudget,
 ];
 
-const EXTENSION_CHILDREN: [ConfigItemId; 3] = [
+const EXTENSION_CHILDREN: [ConfigItemId; 5] = [
     ConfigItemId::JobStorageLimit,
     ConfigItemId::MaxRunningJobs,
     ConfigItemId::JobListLimit,
+    ConfigItemId::AutoSaveOutput,
+    ConfigItemId::DetailedBackgroundStatus,
 ];
 
 const UPDATE_CHILDREN: [ConfigItemId; 1] = [ConfigItemId::UpdateSource];
@@ -239,6 +243,8 @@ pub(crate) fn item_label(
         ConfigItemId::JobStorageLimit => jobs.storage_label,
         ConfigItemId::MaxRunningJobs => jobs.running_limit_label,
         ConfigItemId::JobListLimit => jobs.job_list_limit_label,
+        ConfigItemId::AutoSaveOutput => jobs.auto_save_label,
+        ConfigItemId::DetailedBackgroundStatus => jobs.detailed_status_label,
         ConfigItemId::SearchCpuLimit => config_messages.cpu_limit_label,
         ConfigItemId::UpdateAutoCheck => updates.auto_check_label,
         ConfigItemId::UpdateSource => updates.source_label,
@@ -407,6 +413,28 @@ pub(crate) fn cursor_for(item: ConfigItemId) -> ConfigCursor {
         cursor = cursor.next();
     }
     panic!("{item:?} is not reachable from the default cursor");
+}
+
+#[test]
+fn shell_output_preferences_are_reachable_and_round_trip() {
+    let mut settings = FastCtxSettings::default();
+    let mut draft = ConfigDraft::from_settings(&settings);
+    for item in [
+        ConfigItemId::AutoSaveOutput,
+        ConfigItemId::DetailedBackgroundStatus,
+    ] {
+        assert_eq!(cursor_for(item).entry().item, item);
+        assert_eq!(
+            draft.value_with_guard(item, false),
+            ConfigValue::Toggle(false)
+        );
+        draft.adjust_with_guard(item, true, false);
+    }
+    draft.apply_to(&mut settings);
+    let bytes = crate::control::settings::encode(&settings).unwrap();
+    let loaded: FastCtxSettings =
+        toml_edit::de::from_str(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    assert!(loaded.fastshell.auto_save_output && loaded.fastshell.detailed_background_status);
 }
 
 /// Row index of the current focus in the flattened list, or `None` while a pinned item has focus.
@@ -598,6 +626,8 @@ pub(crate) struct ConfigDraft {
     pub(crate) output_guard_enabled: bool,
     pub(crate) replace_file_limit_mib: i64,
     pub(crate) fastshell_enabled: bool,
+    pub(crate) auto_save_output: bool,
+    pub(crate) detailed_background_status: bool,
     pub(crate) job_storage_limit_mib: u64,
     pub(crate) max_running_jobs: u64,
     pub(crate) job_list_limit: u64,
@@ -617,6 +647,8 @@ impl ConfigDraft {
             output_guard_enabled: settings.output_guard.enabled,
             replace_file_limit_mib: settings.replace.max_file_size_mib,
             fastshell_enabled: settings.fastshell.enabled,
+            auto_save_output: settings.fastshell.auto_save_output,
+            detailed_background_status: settings.fastshell.detailed_background_status,
             job_storage_limit_mib: settings.fastshell.job_storage_limit_mib,
             max_running_jobs: settings.fastshell.max_running_jobs,
             job_list_limit: settings.fastshell.job_list_limit,
@@ -633,6 +665,8 @@ impl ConfigDraft {
         settings.output_guard.enabled = self.output_guard_enabled;
         settings.replace.max_file_size_mib = self.replace_file_limit_mib;
         settings.fastshell.enabled = self.fastshell_enabled;
+        settings.fastshell.auto_save_output = self.auto_save_output;
+        settings.fastshell.detailed_background_status = self.detailed_background_status;
         settings.fastshell.job_storage_limit_mib = self.job_storage_limit_mib;
         settings.fastshell.max_running_jobs = self.max_running_jobs;
         settings.fastshell.job_list_limit = self.job_list_limit;
@@ -659,6 +693,10 @@ impl ConfigDraft {
                 ConfigValue::Budget(self.output.budget_value(item, guarded))
             }
             ConfigItemId::FastShell => ConfigValue::Toggle(self.fastshell_enabled),
+            ConfigItemId::AutoSaveOutput => ConfigValue::Toggle(self.auto_save_output),
+            ConfigItemId::DetailedBackgroundStatus => {
+                ConfigValue::Toggle(self.detailed_background_status)
+            }
             ConfigItemId::JobStorageLimit => ConfigValue::Number(self.job_storage_limit_mib),
             ConfigItemId::MaxRunningJobs => ConfigValue::Number(self.max_running_jobs),
             ConfigItemId::JobListLimit => ConfigValue::Number(self.job_list_limit),
@@ -707,6 +745,10 @@ impl ConfigDraft {
             | ConfigItemId::RunBudget
             | ConfigItemId::JobOutputBudget => self.cycle_budget(item, forward),
             ConfigItemId::FastShell => self.fastshell_enabled = !self.fastshell_enabled,
+            ConfigItemId::AutoSaveOutput => self.auto_save_output = !self.auto_save_output,
+            ConfigItemId::DetailedBackgroundStatus => {
+                self.detailed_background_status = !self.detailed_background_status
+            }
             ConfigItemId::JobStorageLimit => {
                 cycle_preset(
                     &mut self.job_storage_limit_mib,

@@ -1204,6 +1204,8 @@ fn render_config(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         ConfigValue::Toggle(enabled) => {
             let note = match entry.item {
                 ConfigItemId::FastShell => messages.fastshell_note,
+                ConfigItemId::AutoSaveOutput => app.job_messages().auto_save_note,
+                ConfigItemId::DetailedBackgroundStatus => app.job_messages().detailed_status_note,
                 ConfigItemId::UpdateAutoCheck => app.update_messages().auto_check_note,
                 ConfigItemId::OutputGuard if app.output_guard_active() => {
                     app.guard_messages().active_note(app.output_guard_reason())

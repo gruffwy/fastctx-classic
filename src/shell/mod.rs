@@ -4,6 +4,7 @@ mod apply_patch_hint;
 pub(crate) mod bash;
 mod buffer;
 mod encoding;
+mod filter;
 mod foreground;
 pub(crate) mod jobs;
 mod normalize;
@@ -51,6 +52,12 @@ pub struct RunRequest {
     /// Known source encoding of the command's output, as a WHATWG label like "gbk" or
     /// "shift_jis". The response is always UTF-8. Omit for automatic detection.
     pub encoding: Option<String>,
+    /// Keep a private local log even for short output (true) or never save (false).
+    /// Omit to follow the user's auto-save preference (off by default).
+    pub save_output: Option<bool>,
+    /// Rust regex (1–4096 bytes) on normalized lines. Return numbered excerpts of
+    /// matches without changing the command, exit code, or saved log.
+    pub filter: Option<String>,
 }
 
 /// Parameters for starting a background bash command.
@@ -151,7 +158,7 @@ pub enum JobListStatus {
     All,
 }
 
-/// Stateful shell service shared by all five tools in one MCP connection.
+/// Stateful shell service shared by the shell tools in one MCP connection.
 #[derive(Clone, Debug)]
 pub struct FastShell {
     bash: Arc<BashLocator>,
@@ -191,9 +198,6 @@ impl FastShell {
         if !(1..=MAX_BLOCKING_CALL_MS).contains(&timeout_ms) {
             return invalid_timeout(timeout_ms);
         }
-        if let Err(error) = output::validate_run_budget(timeout_ms) {
-            return ToolResponse::error(error);
-        }
         let encoding = match request
             .encoding
             .as_deref()
@@ -203,6 +207,27 @@ impl FastShell {
             Ok(encoding) => encoding,
             Err(error) => return ToolResponse::error(error),
         };
+        let filter = match request
+            .filter
+            .as_deref()
+            .map(|pattern| filter::RunFilter::new(pattern, encoding))
+            .transpose()
+        {
+            Ok(filter) => filter,
+            Err(error) => return ToolResponse::error(error),
+        };
+        let archive = request
+            .save_output
+            .unwrap_or(self.session.settings.fastshell.auto_save_output)
+            .then(|| {
+                jobs::run_logs::RunLogCapture::new(
+                    &self.session.control_paths,
+                    request.save_output.is_some(),
+                )
+            });
+        if let Err(error) = output::validate_run_budget(timeout_ms, archive.as_ref()) {
+            return ToolResponse::error(error);
+        }
         let cwd = match resolve_cwd(request.cwd.as_deref(), self.session.environment.cwd()) {
             Ok(cwd) => cwd,
             Err(error) => return ToolResponse::error(error),
@@ -222,6 +247,8 @@ impl FastShell {
                 encoding,
                 environment,
                 utf8_locale: self.bash.utf8_locale(environment, &bash),
+                archive,
+                filter,
             },
             cancelled,
         )
@@ -335,7 +362,11 @@ impl FastShell {
         &self,
         exclude: Option<&str>,
     ) -> Option<crate::background_status::BackgroundStatus> {
-        self.jobs.background_status_at(exclude, SystemTime::now())
+        self.jobs.background_status_at(
+            exclude,
+            SystemTime::now(),
+            self.session.settings.fastshell.detailed_background_status,
+        )
     }
 }
 
