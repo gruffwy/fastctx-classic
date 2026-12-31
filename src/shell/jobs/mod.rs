@@ -318,15 +318,15 @@ impl JobManager {
         after_seq: Option<u64>,
         encoding: Option<OutputEncoding>,
         cancelled: impl Fn() -> bool,
+        begin_render: impl FnOnce(),
     ) -> ToolResponse {
         let paths = match self.paths() {
             Ok(paths) => paths,
             Err(error) => return ToolResponse::error(error),
         };
-        let mut budget = match job_output_token_budget() {
-            Ok(budget) => budget,
-            Err(error) => return ToolResponse::error(error),
-        };
+        if let Err(error) = job_output_token_budget() {
+            return ToolResponse::error(error);
+        }
         let started = Instant::now();
         let wait = Duration::from_millis(wait_ms);
         let anchor = after_seq.unwrap_or_else(|| {
@@ -386,6 +386,11 @@ impl JobManager {
                     "Cannot read job {job_id}: its stored output encoding is invalid ({error})"
                 ));
             }
+        };
+        begin_render();
+        let mut budget = match job_output_token_budget() {
+            Ok(budget) => budget,
+            Err(error) => return ToolResponse::error(error),
         };
         let page = loop {
             let snapshot = match load_output_snapshot(&record, anchor, default_encoding, budget) {

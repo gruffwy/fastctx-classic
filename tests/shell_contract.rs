@@ -79,6 +79,97 @@ fn run_log(text: &str) -> &str {
         .unwrap_or_else(|| panic!("{text}"))
 }
 
+fn guarded_shell(root: &Path) -> McpSession {
+    common::write(
+        &root.join(".codex/config.toml"),
+        b"model_provider = 'relay'\n[model_providers.relay]\nname = 'OpenAI'\nbase_url = 'https://relay.example/v1'\n",
+    );
+    for name in ["first", "second", "third"] {
+        common::write(&root.join(name), "skill line\n".repeat(200).as_bytes());
+    }
+    shell_session(root, None)
+}
+
+fn read_while_waiting(session: &mut McpSession, root: &Path) -> String {
+    let files = ["first", "second", "third"]
+        .map(|name| serde_json::json!({"path": normalized(&root.join(name))}));
+    let result = session.call_with_timeout(
+        "inspect_local_file",
+        serde_json::json!({"files":files}),
+        Duration::from_secs(5),
+    );
+    mcp_text(&result).to_owned()
+}
+
+#[test]
+fn guarded_job_wait_does_not_starve_later_reads_or_lose_the_cursor() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut session = guarded_shell(root);
+    let start = session.call("run_background", serde_json::json!({
+        "command": "for i in {1..300}; do if test -f release; then printf 'ready\\n'; exit 7; fi; sleep 0.1; done; exit 99",
+        "login_shell":false
+    }));
+    let job = started_job_id(mcp_text(&start));
+    let wait = session.begin_call(
+        "job_output",
+        serde_json::json!({"job_id":job,"wait_ms":20000}),
+    );
+    // Let the long poll enter the wait loop before submitting a later request.
+    std::thread::sleep(Duration::from_millis(300));
+    let read = read_while_waiting(&mut session, root);
+    std::thread::sleep(Duration::from_millis(1100));
+    let retry = read_while_waiting(&mut session, root);
+    std::fs::write(root.join("release"), "").unwrap();
+    let result = session.await_response(wait);
+    assert!(retry.contains("Complete: 3 entries processed"), "{retry}");
+    assert!(read.contains("Complete: 3 entries processed"), "{read}");
+    let output = mcp_text(&result);
+    assert!(
+        output.contains("ready") && output.contains("exited 7"),
+        "{output}"
+    );
+    let next = session.call("job_output", serde_json::json!({"job_id":job,"wait_ms":0}));
+    assert!(mcp_text(&next).contains("exited 7"), "{next}");
+    assert!(
+        !mcp_text(&next).lines().any(|line| line == "ready"),
+        "{next}"
+    );
+    assert!(session.close().success());
+}
+
+#[test]
+fn guarded_foreground_command_leaves_room_for_reads_and_runs_only_once() {
+    let _serial = shell_contract_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut session = guarded_shell(root);
+    let run = session.begin_call("run", serde_json::json!({
+        "command": "printf x >> started; for i in {1..300}; do if test -f release; then printf '%060d\\n' {1..3000}; exit 7; fi; sleep 0.1; done; exit 99",
+        "login_shell":false
+    }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !root.join("started").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let read = read_while_waiting(&mut session, root);
+    std::fs::write(root.join("release"), "").unwrap();
+    let result = session.await_response(run);
+    assert!(read.contains("Complete: 3 entries processed"), "{read}");
+    let output = mcp_text(&result);
+    assert!(
+        output.contains("Partial:") && output.contains("exited 7"),
+        "{output}"
+    );
+    assert!(
+        fastctx::budget::estimate_tokens(&read) + fastctx::budget::estimate_tokens(output) <= 9_000
+    );
+    assert_eq!(std::fs::read(root.join("started")).unwrap(), b"x");
+    assert!(session.close().success());
+}
+
 fn configure_shell(root: &Path, preference: &str) {
     std::fs::create_dir_all(root.join(".fastctx")).unwrap();
     std::fs::write(

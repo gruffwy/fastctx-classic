@@ -3,7 +3,7 @@
 
 use crate::budget::{GLOBAL_TOKEN_BUDGET_ENV, JOB_OUTPUT_TOKEN_BUDGET_ENV, RUN_TOKEN_BUDGET_ENV};
 use crate::server::FastCtxServer;
-use crate::server_support::{BudgetRetry, run_blocking};
+use crate::server_support::{BudgetRetry, run_blocking, run_waiting};
 use crate::shell::{
     JobKillRequest, JobListRequest, JobOutputRequest, JobSearchRequest, RunBackgroundRequest,
     RunRequest,
@@ -35,13 +35,14 @@ impl FastCtxServer {
         let _activity = self.activity.request();
         let shell = self.shell.clone();
         let status_shell = self.shell.clone();
-        run_blocking(
+        run_waiting(
             Arc::clone(&self.session),
             Arc::clone(&self.shell_permits),
             RUN_TOKEN_BUDGET_ENV,
             move || status_shell.background_status(None),
-            BudgetRetry::Never,
-            move || shell.run_until_cancelled(request.clone(), || context.ct.is_cancelled()),
+            move |waiting| {
+                shell.run_until_cancelled(request, || context.ct.is_cancelled(), Some(waiting))
+            },
         )
         .await
     }
@@ -93,13 +94,18 @@ impl FastCtxServer {
         let shell = self.shell.clone();
         let status_shell = self.shell.clone();
         let excluded_job = request.job_id.clone();
-        run_blocking(
+        run_waiting(
             Arc::clone(&self.session),
             Arc::clone(&self.shell_permits),
             JOB_OUTPUT_TOKEN_BUDGET_ENV,
             move || status_shell.background_status(Some(&excluded_job)),
-            BudgetRetry::Never,
-            move || shell.job_output_until_cancelled(request.clone(), || context.ct.is_cancelled()),
+            move |waiting| {
+                shell.job_output_until_cancelled(
+                    request,
+                    || context.ct.is_cancelled(),
+                    Some(waiting),
+                )
+            },
         )
         .await
     }

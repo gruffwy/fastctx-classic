@@ -52,6 +52,16 @@ impl GuardedBurstPool {
 
     fn begin_at(self: &Arc<Self>, now: Instant) -> BurstTicket {
         let mut state = self.state.lock().expect("Guarded burst state was poisoned");
+        self.register(&mut state, now);
+        BurstTicket {
+            pool: Arc::clone(self),
+            generation: state.generation,
+            held: None,
+            active: true,
+        }
+    }
+
+    fn register(&self, state: &mut BurstState, now: Instant) {
         let starts_new = state.active_calls == 0
             && state
                 .last_completed
@@ -59,15 +69,10 @@ impl GuardedBurstPool {
         if starts_new {
             state.generation = state.generation.wrapping_add(1);
             state.spent_tokens = 0;
-            state.reserved_tokens = 0;
+            // A command may still be running. Its minimum receipt survives burst resets.
         }
         state.active_calls = state.active_calls.saturating_add(1);
         state.unclaimed_calls = state.unclaimed_calls.saturating_add(1);
-        BurstTicket {
-            pool: Arc::clone(self),
-            generation: state.generation,
-            active: true,
-        }
     }
 
     #[cfg(test)]
@@ -84,10 +89,33 @@ impl GuardedBurstPool {
 pub(crate) struct BurstTicket {
     pool: Arc<GuardedBurstPool>,
     generation: u64,
+    held: Option<usize>,
     active: bool,
 }
 
 impl BurstTicket {
+    /// Keep only the required command receipt. A waiting command neither competes
+    /// for a formatter share nor prevents unrelated responses starting a new burst.
+    pub(crate) fn hold_receipt(&mut self, required: usize) -> bool {
+        let mut state = self
+            .pool
+            .state
+            .lock()
+            .expect("Guarded burst state was poisoned");
+        debug_assert!(self.held.is_none());
+        debug_assert_eq!(state.generation, self.generation);
+        let used = state.spent_tokens.saturating_add(state.reserved_tokens);
+        let limit = self.pool.token_budget.min(BURST_HARD_TOKEN_LIMIT);
+        if required > limit.saturating_sub(used) {
+            return false;
+        }
+        state.reserved_tokens += required;
+        state.active_calls -= 1;
+        state.unclaimed_calls -= 1;
+        self.held = Some(required);
+        true
+    }
+
     /// Reserves a fair render allowance among calls that have not yet claimed one.
     pub(crate) fn claim(mut self, normal_budget: usize) -> BurstClaim {
         let (allowance, exhausted) = {
@@ -96,6 +124,14 @@ impl BurstTicket {
                 .state
                 .lock()
                 .expect("Guarded burst state was poisoned");
+            let floor = if let Some(held) = self.held.take() {
+                self.pool.register(&mut state, Instant::now());
+                self.generation = state.generation;
+                state.reserved_tokens -= held;
+                held
+            } else {
+                0
+            };
             debug_assert_eq!(state.generation, self.generation);
             debug_assert!(state.unclaimed_calls > 0);
             let remaining = self
@@ -106,7 +142,7 @@ impl BurstTicket {
                 .saturating_sub(state.spent_tokens.saturating_add(state.reserved_tokens));
             let fair_share = remaining / state.unclaimed_calls;
             let allowance = normal_budget
-                .min(fair_share.max(STUB_TOKEN_BUDGET))
+                .min(fair_share.max(STUB_TOKEN_BUDGET).max(floor))
                 .min(hard_remaining);
             state.unclaimed_calls -= 1;
             state.reserved_tokens = state.reserved_tokens.saturating_add(allowance);
@@ -136,6 +172,10 @@ impl Drop for BurstTicket {
             .state
             .lock()
             .expect("Guarded burst state was poisoned");
+        if let Some(held) = self.held {
+            state.reserved_tokens -= held;
+            return;
+        }
         debug_assert_eq!(state.generation, self.generation);
         state.active_calls = state.active_calls.saturating_sub(1);
         state.unclaimed_calls = state.unclaimed_calls.saturating_sub(1);
@@ -242,6 +282,45 @@ mod tests {
             .begin_at(now + BURST_GAP + Duration::from_millis(100))
             .claim(POOL);
         assert_eq!(next_turn.allowance(), POOL);
+    }
+
+    #[test]
+    fn command_receipt_survives_idle_reset_and_is_reclaimed_atomically() {
+        let pool = GuardedBurstPool::new(POOL, BURST_GAP);
+        let now = Instant::now();
+        let mut waiting = pool.begin_at(now);
+        assert!(waiting.hold_receipt(250));
+        let mut first = pool.begin_at(now).claim(POOL);
+        assert_eq!(first.allowance(), POOL - 250);
+        first.complete_at(first.allowance(), now);
+
+        // A running command must allow a fresh burst while retaining its receipt.
+        let mut next = pool.begin_at(now + BURST_GAP).claim(POOL);
+        assert_eq!(next.allowance(), POOL - 250);
+        next.complete_at(next.allowance(), now + BURST_GAP);
+        let sibling = pool.begin_at(now + BURST_GAP);
+        let receipt = waiting.claim(POOL);
+        assert_eq!(receipt.allowance(), 250);
+        receipt.complete(250);
+        assert_eq!(pool.spent_tokens(), POOL);
+        assert!(sibling.claim(POOL).exhausted());
+    }
+
+    #[test]
+    fn dropping_a_waiting_command_refunds_only_its_own_receipt() {
+        let pool = GuardedBurstPool::new(POOL, BURST_GAP);
+        let now = Instant::now();
+        let mut waiting = pool.begin_at(now);
+        assert!(waiting.hold_receipt(200));
+        let mut other = pool.begin_at(now);
+        assert!(other.hold_receipt(300));
+        let mut refused = pool.begin_at(now);
+        assert!(!refused.hold_receipt(POOL - 499));
+        drop(refused);
+        drop(waiting);
+        assert_eq!(pool.begin_at(now).claim(POOL).allowance(), POOL - 300);
+        drop(other);
+        assert_eq!(pool.begin_at(now).claim(POOL).allowance(), POOL);
     }
 
     #[test]

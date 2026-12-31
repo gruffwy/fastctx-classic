@@ -23,7 +23,11 @@ pub(crate) struct ForegroundCommand<'a> {
 }
 
 /// Runs one command while reserving enough time for MCP response serialization.
-pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> ToolResponse {
+pub(crate) fn run(
+    spec: ForegroundCommand<'_>,
+    cancelled: impl Fn() -> bool,
+    begin_render: impl FnOnce() -> Result<(), String>,
+) -> ToolResponse {
     let ForegroundCommand {
         bash,
         command,
@@ -121,6 +125,9 @@ pub(crate) fn run(spec: ForegroundCommand<'_>, cancelled: impl Fn() -> bool) -> 
             );
         }
     };
+    if let Err(error) = begin_render() {
+        return ToolResponse::error(error);
+    }
     format_foreground(
         &captured,
         command,
@@ -158,6 +165,7 @@ fn cancelling_after_output_discards_the_private_capture() {
             filter: Some(RunFilter::new("x", None).unwrap()),
         },
         || marker.exists(),
+        || Ok(()),
     );
     assert!(marker.is_file());
     assert!(response.is_error && format!("{response:?}").contains("cancelled"));

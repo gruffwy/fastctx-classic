@@ -183,13 +183,14 @@ impl FastShell {
 
     /// Executes a bounded foreground command.
     pub fn run(&self, request: RunRequest) -> ToolResponse {
-        self.run_until_cancelled(request, || false)
+        self.run_until_cancelled(request, || false, None)
     }
 
     pub(crate) fn run_until_cancelled(
         &self,
         request: RunRequest,
         cancelled: impl Fn() -> bool,
+        mut waiting: Option<&mut crate::server_support::WaitingResponse<'_>>,
     ) -> ToolResponse {
         if request.command.trim().is_empty() {
             return ToolResponse::error("Invalid command: it must be a non-empty string.");
@@ -225,9 +226,10 @@ impl FastShell {
                     request.save_output.is_some(),
                 )
             });
-        if let Err(error) = output::validate_run_budget(timeout_ms, archive.as_ref()) {
-            return ToolResponse::error(error);
-        }
+        let required = match output::validate_run_budget(timeout_ms, archive.as_ref()) {
+            Ok(required) => required,
+            Err(error) => return ToolResponse::error(error),
+        };
         let cwd = match resolve_cwd(request.cwd.as_deref(), self.session.environment.cwd()) {
             Ok(cwd) => cwd,
             Err(error) => return ToolResponse::error(error),
@@ -237,6 +239,13 @@ impl FastShell {
             Ok(bash) => bash,
             Err(error) => return ToolResponse::error(error),
         };
+        if let Some(waiting) = &mut waiting
+            && !waiting.reserve_receipt(required)
+        {
+            return ToolResponse::error(
+                "Guarded output budget is busy. Command did not start. Retry after pending calls finish.",
+            );
+        }
         foreground::run(
             foreground::ForegroundCommand {
                 bash: &bash,
@@ -251,6 +260,17 @@ impl FastShell {
                 filter,
             },
             cancelled,
+            || {
+                if let Some(waiting) = waiting {
+                    waiting.begin_render();
+                    // Allow the mandatory command receipt to displace optional background status.
+                    crate::budget::tool_token_budget_for_required(
+                        crate::budget::RUN_TOKEN_BUDGET_ENV,
+                        required,
+                    )?;
+                }
+                Ok(())
+            },
         )
     }
 
@@ -290,13 +310,14 @@ impl FastShell {
 
     /// Returns output after an explicit sequence anchor or the server-side cursor.
     pub fn job_output(&self, request: JobOutputRequest) -> ToolResponse {
-        self.job_output_until_cancelled(request, || false)
+        self.job_output_until_cancelled(request, || false, None)
     }
 
     pub(crate) fn job_output_until_cancelled(
         &self,
         request: JobOutputRequest,
         cancelled: impl Fn() -> bool,
+        waiting: Option<&mut crate::server_support::WaitingResponse<'_>>,
     ) -> ToolResponse {
         let wait_ms = request.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
         if wait_ms > MAX_BLOCKING_CALL_MS {
@@ -319,6 +340,11 @@ impl FastShell {
             request.after_seq,
             encoding,
             cancelled,
+            || {
+                if let Some(waiting) = waiting {
+                    waiting.begin_render();
+                }
+            },
         )
     }
 

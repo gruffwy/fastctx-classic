@@ -165,7 +165,7 @@ fn guarded_burst_stub(
             "Retry glob next turn with the same request and continue from any offset in the last Partial response."
         }
         crate::budget::RUN_TOKEN_BUDGET_ENV => {
-            "The command already ran. Do not repeat side effects blindly; run a safe inspection command next turn or redirect a deliberate rerun to a file."
+            "Check whether the command ran before retrying. Do not repeat side effects blindly."
         }
         crate::budget::JOB_OUTPUT_TOKEN_BUDGET_ENV => {
             "Retry job_output next turn with the same job_id and after_seq cursor."
@@ -176,13 +176,21 @@ fn guarded_burst_stub(
     };
     let metadata = guarded_response_metadata(response);
     let full = format!(
-        "Guarded burst stub\n- Result: {metadata}\n- State: this call exhausted its share of the FastCtx output pool for the turn; result content was withheld to preserve compaction room.\n- Retrieval: {retrieval}"
+        "Guarded burst stub\n- Result: {metadata}\n- State: shared output budget exhausted. Let pending responses finish and leave this connection idle for {} ms.\n- Retrieval: {retrieval}",
+        crate::context_guard::BURST_GAP.as_millis()
     );
+    let stub = |text: String| {
+        if response.is_error {
+            ToolResponse::error(text)
+        } else {
+            ToolResponse::text(text)
+        }
+    };
     if estimate_tokens(&full) <= allowance {
-        return ToolResponse::text(full);
+        return stub(full);
     }
     if let Some(compact) = compact_guarded_stub(&metadata, retrieval, allowance) {
-        return ToolResponse::text(compact);
+        return stub(compact);
     }
 
     // A pathological number of calls can consume the absolute 13,599-token ceiling after the
@@ -324,13 +332,105 @@ pub(crate) async fn run_blocking(
     retry: BudgetRetry,
     mut operation: impl FnMut() -> ToolResponse + Send + 'static,
 ) -> CallToolResult {
-    let burst_ticket = session.begin_guarded_response();
+    let ticket = session.begin_guarded_response();
+    with_blocking_permit(
+        session,
+        permits,
+        budget_variable,
+        ticket,
+        move |_, ticket| {
+            let burst = BurstFormatter::new(ticket, budget_variable);
+            let decorator = BackgroundDecorator::new(status(), budget_variable);
+            let (response, receipt) = loop {
+                let response = operation();
+                if retry == BudgetRetry::Safe && decorator.retry_after_budget_starvation(&response)
+                {
+                    continue;
+                }
+                break decorator.finish_pending(response);
+            };
+            burst.rendered(response, receipt).deliver()
+        },
+    )
+    .await
+}
+
+/// Long shell waits acquire their output share only when they have something to render.
+pub(crate) async fn run_waiting(
+    session: Arc<SessionContext>,
+    permits: Arc<Semaphore>,
+    budget_variable: &'static str,
+    status: impl Fn() -> Option<BackgroundStatus> + Send + 'static,
+    operation: impl FnOnce(&mut WaitingResponse<'_>) -> ToolResponse + Send + 'static,
+) -> CallToolResult {
+    with_blocking_permit(
+        session,
+        permits,
+        budget_variable,
+        None,
+        move |session, _| {
+            let mut waiting = WaitingResponse {
+                session,
+                budget_variable,
+                status: &status,
+                ticket: None,
+                rendering: None,
+            };
+            let response = operation(&mut waiting);
+            // Validation errors, cancellation and launch failures can all precede rendering.
+            let (burst, decorator) = waiting.rendering.take().unwrap_or_else(|| waiting.start());
+            let (response, receipt) = decorator.finish_pending(response);
+            burst.rendered(response, receipt).deliver()
+        },
+    )
+    .await
+}
+
+pub(crate) struct WaitingResponse<'a> {
+    session: &'a SessionContext,
+    budget_variable: &'static str,
+    status: &'a dyn Fn() -> Option<BackgroundStatus>,
+    ticket: Option<BurstTicket>,
+    rendering: Option<(BurstFormatter, BackgroundDecorator)>,
+}
+
+impl WaitingResponse<'_> {
+    pub(crate) fn reserve_receipt(&mut self, required: usize) -> bool {
+        self.ticket = self.session.begin_guarded_response();
+        self.ticket
+            .as_mut()
+            .is_none_or(|ticket| ticket.hold_receipt(required))
+    }
+
+    fn start(&mut self) -> (BurstFormatter, BackgroundDecorator) {
+        let ticket = self
+            .ticket
+            .take()
+            .or_else(|| self.session.begin_guarded_response());
+        let burst = BurstFormatter::new(ticket, self.budget_variable);
+        let decorator = BackgroundDecorator::new((self.status)(), self.budget_variable);
+        (burst, decorator)
+    }
+
+    pub(crate) fn begin_render(&mut self) {
+        debug_assert!(self.rendering.is_none());
+        self.rendering = Some(self.start());
+    }
+}
+
+async fn with_blocking_permit(
+    session: Arc<SessionContext>,
+    permits: Arc<Semaphore>,
+    budget_variable: &'static str,
+    burst_ticket: Option<BurstTicket>,
+    operation: impl FnOnce(&SessionContext, Option<BurstTicket>) -> ToolResponse + Send + 'static,
+) -> CallToolResult {
     let permit = match permits.acquire_owned().await {
         Ok(permit) => permit,
         Err(_) => {
             return finish_early_response(
                 &session,
-                burst_ticket,
+                burst_ticket.or_else(|| session.begin_guarded_response()),
                 budget_variable,
                 ToolResponse::error(
                     "Internal tool failure: the blocking-operation limiter is unavailable.",
@@ -343,17 +443,7 @@ pub(crate) async fn run_blocking(
         let _permit = permit;
         session.activate(|| {
             await_test_tool_barrier();
-            let burst = BurstFormatter::new(burst_ticket, budget_variable);
-            let decorator = BackgroundDecorator::new(status(), budget_variable);
-            let (response, receipt) = loop {
-                let response = operation();
-                if retry == BudgetRetry::Safe && decorator.retry_after_budget_starvation(&response)
-                {
-                    continue;
-                }
-                break decorator.finish_pending(response);
-            };
-            burst.rendered(response, receipt).deliver()
+            operation(&session, burst_ticket)
         })
     })
     .await
@@ -633,6 +723,19 @@ mod tests {
         let value = serde_json::to_value(result).unwrap();
         assert_eq!(value["content"][0]["_meta"]["codex/imageDetail"], "high");
         assert!(value.get("structuredContent").is_none());
+    }
+
+    #[test]
+    fn guarded_stub_preserves_errors_and_explains_when_to_retry() {
+        let error = ToolResponse::error("Budget too small to return a result");
+        let stub = super::guarded_burst_stub(crate::budget::READ_TOKEN_BUDGET_ENV, 128, &error);
+        assert!(stub.is_error);
+        assert!(response_accounted_tokens(&stub) <= 128);
+        let message = error_text(into_mcp_result(stub));
+        assert!(message.contains("idle") && message.contains("inspect_local_file"));
+        let compact = super::guarded_burst_stub(GLOBAL_TOKEN_BUDGET_ENV, 48, &error);
+        assert!(compact.is_error);
+        assert!(response_accounted_tokens(&compact) <= 48);
     }
 
     #[test]

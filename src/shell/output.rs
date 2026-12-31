@@ -80,7 +80,7 @@ pub(super) fn capture_foreground(
 pub(super) fn validate_run_budget(
     timeout_ms: u64,
     archive: Option<&RunLogCapture>,
-) -> Result<TokenBudget, String> {
+) -> Result<usize, String> {
     let note = archive.map(RunLogCapture::budget_note);
     let maximum = u64::MAX;
     let drop_note = dropped_note(maximum).expect("a positive count always creates a note");
@@ -121,7 +121,7 @@ pub(super) fn validate_run_budget(
         .unwrap_or(0);
     let budget = tool_token_budget_for_required(RUN_TOKEN_BUDGET_ENV, required)?;
     if required <= budget.value {
-        Ok(budget)
+        Ok(required)
     } else {
         Err(budget_too_small_message(budget))
     }
